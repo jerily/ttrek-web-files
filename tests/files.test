@@ -1,6 +1,6 @@
 package require tcltest
 package require ttrek-web-files
-package require ttrek-web-user
+package require ttrek-web-user 2.0.0
 package require tpersist-sqlite
 package require tclgd
 namespace import ::tcltest::test
@@ -47,7 +47,7 @@ proc ::suite::setup {} {
         email [::ttrek::web::user::seal $account editor@example.com [list email $owner]] \
         password unused mfa_secret {} last_step -1 revision 0 created_at 1 last_seen_at [clock seconds]]
     set token [::ttrek::web::user::new_session $account auth $owner]
-    set response [::ttrek::web::user::set_cookie $auth [::ttrek::web::user::response 200 ok] $token]
+    set response [::ttrek::web::user::set_cookie $auth [::ttrek::web::core::response 200 ok] $token]
     variable headers [dict create Host localhost:8080 Origin http://localhost:8080 \
         Cookie [lindex [split [dict get $response headers Set-Cookie] {;}] 0]]
     variable router [::tpathexp::router]
