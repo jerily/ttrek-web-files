@@ -38,7 +38,14 @@ proc ::ttrek::web::files::create {args} {
         if {$mime ni $types} {error "Missing validator for $mime"}
     }
     dict set store -allowed-types [lsort -unique $allowed]
-    dict set store -storage [storage $store]
+    set adapter [storage $store]
+    # Bucket and endpoint identify S3 independently of expiring client credentials.
+    set location $adapter
+    if {[lindex $adapter 0] eq "::ttrek::web::files::remote"} {
+        set location [list s3 [dict getdef $store -s3-options endpoint {}]]
+    }
+    dict set store -storage-id [::thashlib::sha256 -hex [encoding convertto utf-8 [list $location [dict get $store -bucket]]]]
+    dict set store -storage $adapter
     return $store
 }
 
@@ -46,9 +53,12 @@ proc ::ttrek::web::files::create {args} {
 proc ::ttrek::web::files::s3 {client operation bucket key args} {
     switch -- $operation {
         get - delete {return [$client $operation $bucket $key]}
+        presign {return [$client generate_presigned_url -expire 300 $bucket $key]}
         put {
             lassign $args bytes mime
-            ::aws::s3::call $client PUT $bucket $key {} $bytes [dict create Content-Type $mime] 1
+            set headers [dict create Content-Type $mime]
+            if {![resizable $mime]} {dict set headers Content-Disposition attachment}
+            ::aws::s3::call $client PUT $bucket $key {} $bytes $headers 1
             return
         }
         default {error "Unknown storage operation"}
@@ -125,43 +135,112 @@ proc ::ttrek::web::files::filename {value} {
     return $value
 }
 
-# Record a recoverable upload, write the original, then notify the application's callback.
-proc ::ttrek::web::files::accept {store owner name mime bytes} {
-    set row [store_original $store $owner $name $mime $bytes]
+# Validate visibility before storing any metadata.
+proc ::ttrek::web::files::file_visibility {value} {
+    if {$value ni {public private}} {fail 400 "Choose public or private file visibility."}
+    return $value
+}
+
+proc ::ttrek::web::files::accept {store owner name mime bytes {visibility private}} {
+    set row [store_original $store $owner $name $mime $bytes $visibility]
     if {[dict get $row callback_state] eq "pending"} {notify_batch $store [list $row]}
     return [record $store [dict get $row id]]
 }
 
 # Persist a validated original and its recoverable metadata before delivering callbacks.
-proc ::ttrek::web::files::store_original {store owner name mime bytes} {
+proc ::ttrek::web::files::store_original {store owner name mime bytes {visibility private}} {
     if {$owner eq {} || [string length $owner] > 128} {fail 403 "An owner is required."}
     set name [filename $name]
     set size [string length $bytes]
     if {$size < 1 || $size > [dict get $store -max-bytes]} {fail 413 "File exceeds the configured size or is empty."}
     inspect $store $mime $bytes
+    persist_original $store $owner $name $mime $size [::thashlib::sha256 -hex $bytes] $visibility $bytes
+}
+
+# Both uploads and library selections can reference the same validated bytes.
+proc ::ttrek::web::files::persist_original {store owner name mime size digest visibility bytes} {
     set id file_[::ksuid::generate_ksuid]
-    set key [object_key $store originals $id]
-    set row [dict create scope [dict get $store -scope] id $id owner $owner filename $name mime $mime size $size object_key $key \
+    set key [object_key $store originals blob_[::ksuid::generate_ksuid]]
+    set row [dict create scope [dict get $store -scope] id $id owner $owner filename $name mime $mime size $size object_key $key visibility [file_visibility $visibility] \
         state staging callback_state none callback_at [clock seconds] serial 0]
     set db [dict get $store -connection]
     db_execute $db [db_values [db_insert web_files] $row]
-    if {[namespace which ::ttrek::web::adapters::after_request] ne {}} {
-        ::ttrek::web::adapters::after_request [list ::ttrek::web::files::cleanup_rollback [dict getdef $store -committed-store $store] $id $key]
-    }
-    object $store put $key $bytes $mime
+    set blob [dict create storage_id [dict get $store -storage-id] sha256 $digest]
     set pending [expr {([dict get $store -on-upload] ne {} || [dict get $store -on-upload-batch] ne {}) ? "pending" : "done"}]
-    set changes [dict create state ready callback_state $pending]
-    set finished [db_execute $db [where $store [db_values [db_update web_files] $changes] id $id state staging]]
-    if {[dict get $finished rowcount] != 1} {
-        object $store delete $key
-        fail 409 "Upload expired before completion."
+    db_transaction $db {
+        lock_file $store $id state staging
+        # The counter serializes uploads and removal across all owners and mounts
+        # sharing these bytes. Only the first writer creates the physical object.
+        set count [db_increment $db web_file_blobs $blob refs -initial [dict create object_key $key]]
+        if {$count == 1} {
+            if {$bytes eq {}} {fail 409 "The original file is unavailable."}
+            if {[namespace which ::ttrek::web::adapters::after_request] ne {}} {
+                ::ttrek::web::adapters::after_request [list ::ttrek::web::files::cleanup_rollback [dict getdef $store -committed-store $store] $id $key]
+            }
+            object $store put $key $bytes $mime
+        } else {
+            set existing [rows $store [db_limit [where $store [db_select web_files] state ready owner $owner \
+                sha256 $digest visibility $visibility mime $mime] 1]]
+            if {[llength $existing]} {
+                db_execute $db [blob_query $blob [db_values [db_update web_file_blobs] [dict create refs [expr {$count-1}]]]]
+                db_execute $db [where $store [db_delete web_files] id $id]
+                return [lindex $existing 0]
+            }
+            set key [dict get [lindex [rows $store [blob_query $blob [db_select web_file_blobs]]] 0] object_key]
+        }
+        set changes [dict create state ready callback_state $pending object_key $key sha256 $digest]
+        db_execute $db [where $store [db_values [db_update web_files] $changes] id $id]
     }
     return [dict merge $row $changes]
 }
 
+proc ::ttrek::web::files::blob_query {blob query} {
+    dict for {column value} $blob {set query [db_where $query [db_eq [db_col $column] [db_value $value]]]}
+    return $query
+}
+
+# Adopt a pre-digest original without changing its file ID or existing attachments.
+proc ::ttrek::web::files::index_original {store id} {
+    set db [dict get $store -connection]
+    db_transaction $db {
+        lock_file $store $id state ready
+        set row [record $store $id]
+        if {[dict exists $row sha256]} {return $row}
+        set old [dict get $row object_key]
+        set digest [::thashlib::sha256 -hex [object $store get $old]]
+        set blob [dict create storage_id [dict get $store -storage-id] sha256 $digest]
+        set refs [db_increment $db web_file_blobs $blob refs -initial [dict create object_key $old]]
+        set changes [dict create sha256 $digest]
+        if {$refs > 1} {
+            set canonical [lindex [rows $store [blob_query $blob [db_select web_file_blobs]]] 0]
+            dict set changes object_key [dict get $canonical object_key]
+            dict set changes retired_key $old
+        }
+        db_execute $db [where $store [db_values [db_update web_files] $changes] id $id]
+    }
+    return [dict merge $row $changes]
+}
+
+# Keep the original selection private when an editor needs a public attachment (or vice versa).
+proc ::ttrek::web::files::select_owned {store owner id visibility} {
+    file_visibility $visibility
+    set db [dict get $store -connection]
+    db_transaction $db {
+        lock_file $store $id owner $owner state ready
+        set row [lookup $store $owner $id]
+        if {[dict get $row visibility] eq $visibility} {return $row}
+        if {![dict exists $row sha256]} {set row [index_original $store $id]}
+        set selected [persist_original $store $owner [dict get $row filename] [dict get $row mime] \
+            [dict get $row size] [dict get $row sha256] $visibility {}]
+    }
+    if {[dict get $selected callback_state] eq "pending"} {notify_batch $store [list $selected]}
+    return $selected
+}
+
 # Remove an original whose owning request rolled back its metadata.
 proc ::ttrek::web::files::cleanup_rollback {store id key} {
-    if {![llength [rows $store [where $store [db_select web_files -columns {id}] id $id]]]} {
+    if {![llength [rows $store [where $store [db_select web_files -columns {id}] id $id]]] &&
+        ![llength [rows $store [blob_query [dict create storage_id [dict get $store -storage-id] object_key $key] [db_select web_file_blobs]]]]} {
         object $store delete $key
     }
 }
@@ -215,7 +294,27 @@ proc ::ttrek::web::files::retry_callbacks {store {limit 50}} {
     foreach row [rows $store [db_limit [db_order_by $q -expr {callback_at ASC, id ASC}] $limit]] {
         incr count [notify_batch $store [list $row]]
     }
+    migrate_originals $store $limit
     return $count
+}
+
+# Bound legacy hashing and cleanup per maintenance pass. The old key remains
+# recoverable if a provider operation or the enclosing database transaction fails.
+proc ::ttrek::web::files::migrate_originals {store limit} {
+    if {![string is integer -strict $limit] || $limit < 1 || $limit > 1000} {error "Invalid migration batch size"}
+    set processed 0
+    set legacy [db_where [where $store [db_select web_files -columns {id}] state ready] [db_is_null [db_col sha256]]]
+    foreach row [rows $store [db_limit $legacy $limit]] {
+        try {index_original $store [dict get $row id]; incr processed} trap {WEB FILES 404} {} {}
+    }
+    set retired [db_where [where $store [db_select web_files] state ready] [db_is_not_null [db_col retired_key]]]
+    foreach row [rows $store [db_limit $retired $limit]] {
+        set key [dict get $row retired_key]
+        object $store delete $key
+        set clear [db_values [db_update web_files] [dict create retired_key [db_null]] -expressions]
+        db_execute [dict get $store -connection] [where $store $clear id [dict get $row id] retired_key $key]
+    }
+    return $processed
 }
 
 # Take a transactional row lock shared by attachment, variant and deletion operations.
@@ -238,6 +337,11 @@ proc ::ttrek::web::files::attach {store owner id target} {
         }
     }
     return $id
+}
+
+proc ::ttrek::web::files::attached {store id} {
+    set query [where $store [db_select web_file_attachments -columns {id}] id $id]
+    expr {[llength [rows $store [db_limit $query 1]]] != 0}
 }
 
 # List the references to a file so the host can verify publication on reads.
@@ -264,6 +368,12 @@ proc ::ttrek::web::files::detach {store id target} {
 # Return raw bytes, a verified MIME type and the original display name after caller authorization.
 proc ::ttrek::web::files::content {store id {width {}}} {
     set row [record $store $id]
+    lassign [content_object $store $row $width] key mime
+    dict create bytes [object $store get $key] mime $mime filename [dict get $row filename]
+}
+
+proc ::ttrek::web::files::content_object {store row width} {
+    set id [dict get $row id]
     set key [dict get $row object_key]
     set mime [dict get $row mime]
     if {$width ne {}} {
@@ -272,7 +382,7 @@ proc ::ttrek::web::files::content {store id {width {}}} {
         set key [dict get $v object_key]
         set mime image/webp
     }
-    dict create bytes [object $store get $key] mime $mime filename [dict get $row filename]
+    list $key $mime
 }
 
 # Delete all durable object keys; repeating a DELETE is safe after a provider timeout.
@@ -281,7 +391,33 @@ proc ::ttrek::web::files::delete_objects {store row} {
     foreach variant [rows $store [where $store [db_select web_file_variants] id $id]] {
         object $store delete [dict get $variant object_key]
     }
-    object $store delete [dict get $row object_key]
+    if {[dict exists $row retired_key]} {object $store delete [dict get $row retired_key]}
+    if {![dict exists $row sha256]} {
+        # Legacy originals and interrupted staging writes have a file-specific key.
+        object $store delete [dict get $row object_key]
+        return
+    }
+    set db [dict get $store -connection]
+    db_transaction $db {
+        # Clear this reference exactly once. A draining tombstone may still
+        # need another sweep for late variant writes after its original is gone.
+        set clear [db_values [db_update web_files] [dict create object_key {}]]
+        set key [dict get $row object_key]
+        if {$key eq {}} {return}
+        set cleared [db_execute $db [where $store $clear id $id object_key $key]]
+        if {![dict get $cleared rowcount]} {return}
+        set blob [dict create storage_id [dict get $store -storage-id] sha256 [dict get $row sha256]]
+        set subtract [db_values [db_update web_file_blobs] [dict create refs [db_sub [db_col refs] [db_value 1]]] -expressions]
+        db_execute $db [blob_query $blob $subtract]
+        set last [db_execute $db [blob_query [dict merge $blob {refs 0}] [db_delete web_file_blobs]]]
+        if {[dict get $last rowcount] == 1} {
+            set retire [db_values [db_update web_files] [dict create retired_key $key]]
+            db_execute $db [where $store $retire id $id]
+        } else {return}
+    }
+    # A new upload can now allocate its own physical key even if this DELETE
+    # times out. The tombstone remembers the retired key until cleanup succeeds.
+    object $store delete $key
 }
 
 # Drop metadata only when the corresponding tombstone is still present.
@@ -299,7 +435,7 @@ proc ::ttrek::web::files::remove {store owner id} {
     db_transaction $db {
         lock_file $store $id owner $owner
         set row [lindex [rows $store [where $store [db_select web_files] id $id owner $owner]] 0]
-        if {[llength [targets $store $id]]} {fail 409 "Detach this file before deleting it."}
+        if {[attached $store $id]} {fail 409 "Detach this file before deleting it."}
         set state [dict get $row state]
         if {$state ni {deleting draining}} {
             set jobs [db_limit [where $store [db_select web_file_variants -columns {width}] id $id] 1]
@@ -309,6 +445,15 @@ proc ::ttrek::web::files::remove {store owner id} {
             db_execute $db [where $store [db_values [db_update web_files] $changes] id $id]
         }
     }
+    set finish [list ::ttrek::web::files::finish_removal [dict getdef $store -committed-store $store] $id]
+    if {[namespace which ::ttrek::web::adapters::after_request] eq {} ||
+        ![::ttrek::web::adapters::after_request $finish]} {{*}$finish}
+}
+
+proc ::ttrek::web::files::finish_removal {store id} {
+    set row [lindex [rows $store [where $store [db_select web_files] id $id]] 0]
+    set state [dict getdef $row state {}]
+    if {$state ni {deleting draining}} {return}
     delete_objects $store $row
     if {$state eq "deleting"} {forget $store $id deleting}
 }

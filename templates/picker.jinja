@@ -1,22 +1,31 @@
-<fieldset data-files-picker data-prefix="{{ widget_data.prefix }}" data-csrf="{{ widget_data.csrf }}" data-filter="{{ widget_data.filter }}" data-accept="{{ widget_data.accept }}">
-  <legend>Select a file</legend>
+<link rel="stylesheet" href="{{ widget_data.prefix }}/_assets/picker.css">
+<fieldset class="files-picker" data-files-picker data-prefix="{{ widget_data.prefix }}" data-csrf="{{ widget_data.csrf }}" data-filter="{{ widget_data.filter }}" data-accept="{{ widget_data.accept }}" data-visibility="{{ widget_data.visibility }}"{% if widget_data.multiple %} data-multiple{% endif %}>
+  <legend>{% if widget_data.multiple %}Add files{% else %}Add a file{% endif %}</legend>
+  <small class="files-visibility">{{ widget_data.visibility | capitalize }} when attached</small>
   <input type="hidden" name="{{ widget_data.name }}" data-file-selection disabled>
   {% if widget_data.upload %}
-  <label data-file-drop>Choose a file or drop one here
-    <input type="file" data-file-upload accept="{{ widget_data.accept }}">
+  <label class="files-drop" data-file-drop>
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4M12 16V3m-5 5 5-5 5 5"/></svg>
+    <span><strong>{% if widget_data.multiple %}Choose files{% else %}Choose a file{% endif %}</strong> or drop {% if widget_data.multiple %}them{% else %}it{% endif %} here</span>
+    <input type="file" data-file-upload accept="{{ widget_data.accept }}"{% if widget_data.multiple %} multiple{% endif %}>
   </label>
   {% endif %}
   {% if widget_data.existing %}
-  <label>Choose from your library
-    <select data-file-choices>
-      <option value="">Select an existing file</option>
-      {% for item in widget_data.items %}
-      <option value="{{ item.id }}" data-url="{{ item.url }}" data-mime="{{ item.mime }}" data-filename="{{ item.filename }}">{{ item.filename }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  {% if widget_data.before %}<button type="button" data-file-more="{{ widget_data.before }}">Load more files</button>{% endif %}
+  <button class="files-link" type="button" data-file-open>Choose from your library</button>
+  <dialog class="files-library-dialog" aria-label="Choose from your library">
+    <header><h2>Your files</h2><button type="button" data-file-close aria-label="Close library">×</button></header>
+    <ul data-file-choices>
+    {% for item in widget_data.items %}
+      <li><button type="button" data-id="{{ item.id }}" data-url="{{ item.url }}" data-mime="{{ item.mime }}" data-filename="{{ item.filename }}" aria-pressed="false">{{ item.filename }}</button></li>
+    {% endfor %}
+    </ul>
+    <p data-file-empty{% if widget_data.items %} hidden{% endif %}>No matching files in your library.</p>
+    <footer>{% if widget_data.before %}<button type="button" data-file-more="{{ widget_data.before }}">Load more</button>{% endif %}
+    {% if widget_data.multiple %}<button type="button" data-file-close>Done</button>{% endif %}</footer>
+    <output data-library-status aria-live="polite"></output>
+  </dialog>
   {% endif %}
+  {% if widget_data.show_selected %}<ul data-file-selected aria-label="Selected files"></ul>{% endif %}
   <output aria-live="polite" data-file-status></output>
   <script type="module" src="{{ widget_data.prefix }}/_assets/picker.js"></script>
 </fieldset>

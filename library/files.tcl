@@ -1,6 +1,7 @@
 package require -exact ttrek-web-files::manifest 0.1.2
 package require ttrek-web-files::handler 1.0
 package require tpersist
+package require thashlib
 package require ksuid
 package require jinja2
 package require tjson
