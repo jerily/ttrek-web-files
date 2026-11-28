@@ -13,6 +13,8 @@ $widgetRegistry register ttrek-web-files $library
 
 The host owns the S3 client, account mount and database connection. All path and publication callbacks are trusted launcher configuration. The mount requires a signed-in session for the library, picker, uploads, and removal. The account package checks origin and CSRF on writes. `-read-authorize` optionally accepts a command invoked with `file request context`. It must verify a live published attachment before permitting another visitor to read a file. Return false by default. Register nested mounts before parent catch-all routes.
 
+Pass `-master-template $layout` to wrap the file library in a trusted host layout with a Jinja `body` block. The layout receives `title`, `signed_in`, and the library `prefix`.
+
 ## Browser and application APIs
 
 Use `files/picker` with string properties `mode` (upload, existing, both), `name` and `accept` (comma-separated MIME types or image/*). The native equivalent is `picker_html $mount $props $request $context`. A selection enables the named hidden input, sets the file ID and its `data-url`, `data-mime`, `data-filename` attributes and triggers a bubbling change event. Each widget is single-select; use separate placements for independent attachment roles. In an editor, persist the selection after validating the target's write permission. Stable read URLs use the mount prefix and file ID. Scope IDs are independent of route prefixes.
