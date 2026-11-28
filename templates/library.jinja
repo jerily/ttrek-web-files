@@ -1,6 +1,6 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>My files</title></head>
-<body><main><h1>My files</h1>
+{% extends "page.jinja" %}
+{% block body %}
+<h1>My files</h1>
 {% include "picker.jinja" %}
 <ul data-files-library>
 {% for item in items %}
@@ -8,4 +8,4 @@
 <form method="post" action="{{ prefix }}/delete/{{ item.id }}"><input type="hidden" name="csrf" value="{{ widget_data.csrf }}"><button type="submit">Delete {{ item.filename }}</button></form></li>
 {% endfor %}
 </ul>{% if before %}<a href="{{ prefix }}/?before={{ before }}">Older files</a>{% endif %}
-</main></body></html>
+{% endblock %}

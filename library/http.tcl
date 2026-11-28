@@ -27,10 +27,15 @@ proc ::ttrek::web::files::validators {} {
 # Install native library routes and retain the account mount and publication callback.
 proc ::ttrek::web::files::mount {router args} {
     package require ttrek-web-user 2.0.0
-    set mount [::ttrek::web::core::options {-prefix /files -store {} -user {} -read-authorize {}} {*}$args]
+    set mount [::ttrek::web::core::options {-prefix /files -store {} -user {} -read-authorize {} -master-template {}} {*}$args]
     foreach key {-user -store} {if {[dict get $mount $key] eq {}} {error "$key is required"}}
     set prefix [::ttrek::web::core::normalize_prefix [dict get $mount -prefix] false]
     dict set mount -prefix $prefix
+    set layout [dict get $mount -master-template]
+    if {$layout eq {}} {set layout [resource templates page.jinja]}
+    set templates [dict create page.jinja $layout picker.jinja [resource templates picker.jinja]]
+    dict set mount -templates $templates
+    ::jinja2::validate [resource templates library.jinja] -templates $templates -path library.jinja
     validators
     set manifest [::ttrek::web::core::manifest ttrek-web-files]
     ::ttrek::web::core::install $router [::ttrek::web::core::route_plan $manifest $prefix $mount]
@@ -188,8 +193,9 @@ proc ::ttrek::web::files::handle {mount action request context params} {
             set picker [picker_fields $mount {mode upload} $request $context]
             dict set fields widget_data [list M $picker]
             dict set fields prefix [list S [dict get $mount -prefix]]
-            set templates [dict create picker.jinja [resource templates picker.jinja]]
-            set body [::jinja2::render [resource templates library.jinja] [::tjson::typed_to_json [list M $fields]] -templates $templates]
+            dict set fields title [list S {My files}]
+            dict set fields signed_in {BOOL 1}
+            set body [::jinja2::render [resource templates library.jinja] [::tjson::typed_to_json [list M $fields]] -templates [dict get $mount -templates]]
             return [response 200 {text/html; charset=utf-8} $body]
         }
     }
