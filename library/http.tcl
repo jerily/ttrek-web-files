@@ -11,7 +11,7 @@ proc ::ttrek::web::files::validators {} {
     variable root
     if {![info exists operations]} {
         package require topenapi
-        set definitions [::ttrek::web::user::read_operations [file join $root schemas operations.json] {}]
+        set definitions [::ttrek::web::core::read_operations [file join $root schemas operations.json] {}]
         set compiled {}
         try {
             dict for {key schema} $definitions {dict set compiled $key [::topenapi::compile $schema]}
@@ -26,7 +26,7 @@ proc ::ttrek::web::files::validators {} {
 
 # Install native library routes and retain the account mount and publication callback.
 proc ::ttrek::web::files::mount {router args} {
-    package require ttrek-web-user
+    package require ttrek-web-user 2.0.0
     set mount [::ttrek::web::core::options {-prefix /files -store {} -user {} -read-authorize {}} {*}$args]
     foreach key {-user -store} {if {[dict get $mount $key] eq {}} {error "$key is required"}}
     set prefix [::ttrek::web::core::normalize_prefix [dict get $mount -prefix] false]
@@ -98,9 +98,9 @@ proc ::ttrek::web::files::query {request} {
     foreach pair [split $raw &] {
         set at [string first = $pair]
         if {$at < 1} {fail 400 "Invalid file query."}
-        set key [::ttrek::web::user::decode [string range $pair 0 [expr {$at-1}]]]
+        set key [::ttrek::web::core::decode [string range $pair 0 [expr {$at-1}]]]
         if {[dict exists $values $key] || $key ni {before accept}} {fail 400 "Invalid file query."}
-        dict set values $key [::ttrek::web::user::decode [string range $pair [expr {$at+1}] end]]
+        dict set values $key [::ttrek::web::core::decode [string range $pair [expr {$at+1}] end]]
     }
     return $values
 }
@@ -153,10 +153,10 @@ proc ::ttrek::web::files::handle {mount action request context params} {
     if {$action ne "asset"} {set owner [current_owner $mount $request $context]}
     if {$owner eq {} && $action ni {asset original variant}} {fail 401 "Sign in to access your files."}
     set form {}
-    if {$action eq "remove"} {set form [::ttrek::web::user::form $request 2048]}
+    if {$action eq "remove"} {set form [::ttrek::web::core::form $request 2048]}
     validate $action $request $params $query $form
     if {$action in {upload remove}} {
-        set token [expr {$action eq "remove" ? [dict get $form csrf] : [::ttrek::web::user::header $request x-csrf-token]}]
+        set token [expr {$action eq "remove" ? [dict get $form csrf] : [::ttrek::web::core::header $request x-csrf-token]}]
         if {![::ttrek::web::user::csrf [dict get $mount -user] verify $request $context $token]} {fail 403 "Invalid form token."}
     }
     switch -- $action {
@@ -169,8 +169,8 @@ proc ::ttrek::web::files::handle {mount action request context params} {
             return $result
         }
         upload {
-            set name [::ttrek::web::user::decode [::ttrek::web::user::header $request x-file-name]]
-            set mime [string tolower [::ttrek::web::user::header $request x-file-mime]]
+            set name [::ttrek::web::core::decode [::ttrek::web::core::header $request x-file-name]]
+            set mime [string tolower [::ttrek::web::core::header $request x-file-mime]]
             set bytes [dict getdef $request body {}]
             if {[dict getdef $request isBase64Encoded false]} {
                 if {[string length $bytes] > 4 * (([dict get $store -max-bytes] + 2) / 3)} {fail 413 "File is too large."}
@@ -199,7 +199,7 @@ proc ::ttrek::web::files::handle {mount action request context params} {
 proc ::ttrek::web::files::dispatch {mount action request context params} {
     try {handle $mount $action $request $context $params} trap {WEB FILES} {message options} {
         return [response [lindex [dict get $options -errorcode] 2] text/plain $message]
-    } trap {WEB USER} {message options} {
+    } trap {WEB CORE} {message options} - trap {WEB USER} {message options} {
         return [response [lindex [dict get $options -errorcode] 2] text/plain $message]
     }
 }
