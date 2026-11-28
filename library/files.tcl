@@ -8,5 +8,5 @@ namespace eval ::ttrek::web::files {
     variable root [file dirname [file dirname [info script]]]
     namespace import ::tpersist::db_*
 }
-foreach name {store image http} {source [file join $::ttrek::web::files::root library $name.tcl]}
+foreach name {storage store image http} {source [file join $::ttrek::web::files::root library $name.tcl]}
 package provide ttrek-web-files 0.1.1

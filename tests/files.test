@@ -288,6 +288,33 @@ test invalid-filenames {slashes, Windows separators and control characters never
     set results
 } -result {1 1 1 1 1 0}
 
+test storage-choice {backend overrides, binary disk I/O, scope isolation and deletion} -setup ::suite::setup -body {
+    set directory [::tcltest::makeDirectory objects]
+    set settings [list -connection $::suite::db -bucket media -data-directory $directory]
+    set ::env(ENV) LOCAL
+    set cloud [::ttrek::web::files::create {*}$settings -scope first -aws-enabled true]
+    set default [::ttrek::web::files::create {*}$settings -scope first]
+    set ::env(ENV) PROD
+    foreach invalid {0 1 auto LOCAL yes no {}} {
+        if {![catch {::ttrek::web::files::create {*}$settings -scope first -aws-enabled $invalid}]} {error "Accepted invalid value"}
+    }
+    if {[dict get [::ttrek::web::files::create {*}$settings -scope first] -storage] ne [dict get $default -storage]} {error "Environment changed default storage"}
+    set disk [::ttrek::web::files::create {*}$settings -scope first -aws-enabled false]
+    set other [::ttrek::web::files::create {*}$settings -scope second -aws-enabled false]
+    set file [::ttrek::web::files::accept $disk editor plan.pdf application/pdf "%PDF-1.5\x00\xff"]
+    set id [dict get $file id]
+    set path [file join $directory s3_files media originals first $id]
+    set result [list [namespace tail [lindex [dict get $cloud -storage] 0]] [expr {[dict get $default -storage] eq [dict get $disk -storage]}] \
+        [file exists $path] [catch {::ttrek::web::files::content $other $id}] \
+        [expr {[dict get [::ttrek::web::files::content $disk $id] bytes] eq "%PDF-1.5\x00\xff"}]]
+    ::ttrek::web::files::remove $disk editor $id
+    lappend result [file exists $path] [catch {::ttrek::web::files::disk $directory get media ../escape}]
+} -cleanup {
+    set ::env(ENV) LOCAL
+    ::tcltest::removeDirectory $directory
+    ::suite::cleanup
+} -result {remote 1 1 1 1 0 1}
+
 set failed $::tcltest::numTests(Failed)
 ::tcltest::cleanupTests
 exit [expr {$failed != 0}]

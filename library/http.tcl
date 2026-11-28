@@ -211,6 +211,7 @@ proc ::ttrek::web::files::member_files {mount operation owner args} {
         switch -- $operation {
             get {set records [list [lookup $store $owner [lindex $args 0]]]}
             list {set records [list_owned $store $owner {*}$args]}
+            put {fail 403 "A writable member route is required."}
             default {fail 400 "Unknown file operation."}
         }
     } trap {WEB FILES} {message options} {
@@ -224,4 +225,34 @@ proc ::ttrek::web::files::member_files {mount operation owner args} {
     }
     if {$operation eq "get"} {return [lindex $result 0]}
     return $result
+}
+
+# Accept a batch for the bound member and return one public result per input.
+proc ::ttrek::web::files::member_write {mount operation owner args} {
+    if {$operation ne "put"} {tailcall member_files $mount $operation $owner {*}$args}
+    set store [dict get $mount -store]
+    set results {}
+    set pending {}
+    foreach item [lindex $args 0] {
+        try {
+            if {[catch {dict keys $item} keys] || [lsort $keys] ne {bytes filename mime}} {
+                fail 422 "Expected filename, mime and bytes."
+            }
+            set row [store_original $store $owner [dict get $item filename] [dict get $item mime] [dict get $item bytes]]
+            set fields {ok 1}
+            dict for {key value} [item_fields $mount $row] {dict set fields $key [lindex $value 1]}
+            lappend results $fields
+            if {[dict get $row callback_state] eq "pending"} {lappend pending $row}
+        } trap {WEB FILES} {message opts} {
+            lappend results [dict create ok 0 status [lindex [dict get $opts -errorcode] 2] error $message]
+        } on error {} {
+            lappend results [dict create ok 0 status 503 error "Could not store file."]
+        }
+    }
+    if {[llength $pending]} {
+        set notify [list ::ttrek::web::files::notify_batch [dict getdef $store -committed-store $store] $pending]
+        if {[namespace which ::ttrek::web::adapters::after_request] eq {} ||
+            ![::ttrek::web::adapters::after_request $notify]} {{*}$notify}
+    }
+    return $results
 }

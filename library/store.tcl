@@ -11,8 +11,8 @@ proc ::ttrek::web::files::initdb {connection} {
 
 # Bind a tenant/library namespace to a database, private bucket, and object adapter.
 proc ::ttrek::web::files::create {args} {
-    set store [::ttrek::web::core::options {-connection {} -scope {} -bucket {} -key-prefix {} -storage {} -on-upload {} -max-bytes 4194304 -max-pixels 16000000 -mime-validators {} -allowed-types {}} {*}$args]
-    foreach key {-connection -scope -bucket -storage} {
+    set store [::ttrek::web::core::options {-connection {} -scope {} -bucket {} -key-prefix {} -storage {} -data-directory data -s3-options {} -aws-enabled false -on-upload {} -on-upload-batch {} -max-bytes 4194304 -max-pixels 16000000 -mime-validators {} -allowed-types {}} {*}$args]
+    foreach key {-connection -scope -bucket} {
         if {[dict get $store $key] eq {}} {error "$key is required"}
     }
     if {![regexp {^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$} [dict get $store -scope]]} {error "Invalid file library scope"}
@@ -38,6 +38,7 @@ proc ::ttrek::web::files::create {args} {
         if {$mime ni $types} {error "Missing validator for $mime"}
     }
     dict set store -allowed-types [lsort -unique $allowed]
+    dict set store -storage [storage $store]
     return $store
 }
 
@@ -126,6 +127,13 @@ proc ::ttrek::web::files::filename {value} {
 
 # Record a recoverable upload, write the original, then notify the application's callback.
 proc ::ttrek::web::files::accept {store owner name mime bytes} {
+    set row [store_original $store $owner $name $mime $bytes]
+    if {[dict get $row callback_state] eq "pending"} {notify_batch $store [list $row]}
+    return [record $store [dict get $row id]]
+}
+
+# Persist a validated original and its recoverable metadata before delivering callbacks.
+proc ::ttrek::web::files::store_original {store owner name mime bytes} {
     if {$owner eq {} || [string length $owner] > 128} {fail 403 "An owner is required."}
     set name [filename $name]
     set size [string length $bytes]
@@ -137,17 +145,48 @@ proc ::ttrek::web::files::accept {store owner name mime bytes} {
         state staging callback_state none callback_at [clock seconds] serial 0]
     set db [dict get $store -connection]
     db_execute $db [db_values [db_insert web_files] $row]
+    if {[namespace which ::ttrek::web::adapters::after_request] ne {}} {
+        ::ttrek::web::adapters::after_request [list ::ttrek::web::files::cleanup_rollback [dict getdef $store -committed-store $store] $id $key]
+    }
     object $store put $key $bytes $mime
-    set pending [expr {[dict get $store -on-upload] ne {} ? "pending" : "done"}]
+    set pending [expr {([dict get $store -on-upload] ne {} || [dict get $store -on-upload-batch] ne {}) ? "pending" : "done"}]
     set changes [dict create state ready callback_state $pending]
     set finished [db_execute $db [where $store [db_values [db_update web_files] $changes] id $id state staging]]
     if {[dict get $finished rowcount] != 1} {
         object $store delete $key
         fail 409 "Upload expired before completion."
     }
-    set row [dict merge $row $changes]
-    if {$pending eq "pending"} {notify_upload $store $row}
-    return [record $store $id]
+    return [dict merge $row $changes]
+}
+
+# Remove an original whose owning request rolled back its metadata.
+proc ::ttrek::web::files::cleanup_rollback {store id key} {
+    if {![llength [rows $store [where $store [db_select web_files -columns {id}] id $id]]]} {
+        object $store delete $key
+    }
+}
+
+# Deliver one application callback for the committed files in this upload.
+proc ::ttrek::web::files::notify_batch {store candidates} {
+    set ready {}
+    foreach row $candidates {
+        set pending [where $store [db_select web_files] id [dict get $row id] state ready callback_state pending]
+        lappend ready {*}[rows $store $pending]
+    }
+    if {![llength $ready]} {return 0}
+    set callback [dict get $store -on-upload-batch]
+    if {$callback eq {}} {
+        set count 0
+        foreach row $ready {incr count [notify_upload $store $row]}
+        return $count
+    }
+    set failed [catch {{*}$callback $store $ready}]
+    set changes [expr {$failed ? [dict create callback_at [expr {[clock seconds]+30}]] : {callback_state done}}]
+    foreach row $ready {
+        set q [where $store [db_values [db_update web_files] $changes] id [dict get $row id] callback_state pending]
+        db_execute [dict get $store -connection] $q
+    }
+    expr {$failed ? 0 : [llength $ready]}
 }
 
 # Deliver a durable notification after the original is ready, retrying failed callbacks later.
@@ -174,7 +213,7 @@ proc ::ttrek::web::files::retry_callbacks {store {limit 50}} {
     set q [db_where $q [db_le [db_col callback_at] [db_value [clock seconds]]]]
     set count 0
     foreach row [rows $store [db_limit [db_order_by $q -expr {callback_at ASC, id ASC}] $limit]] {
-        incr count [notify_upload $store $row]
+        incr count [notify_batch $store [list $row]]
     }
     return $count
 }
