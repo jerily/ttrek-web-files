@@ -1,0 +1,22 @@
+<fieldset data-files-picker data-prefix="{{ widget_data.prefix }}" data-csrf="{{ widget_data.csrf }}" data-filter="{{ widget_data.filter }}" data-accept="{{ widget_data.accept }}">
+  <legend>Select a file</legend>
+  <input type="hidden" name="{{ widget_data.name }}" data-file-selection disabled>
+  {% if widget_data.upload %}
+  <label data-file-drop>Choose a file or drop one here
+    <input type="file" data-file-upload accept="{{ widget_data.accept }}">
+  </label>
+  {% endif %}
+  {% if widget_data.existing %}
+  <label>Choose from your library
+    <select data-file-choices>
+      <option value="">Select an existing file</option>
+      {% for item in widget_data.items %}
+      <option value="{{ item.id }}" data-url="{{ item.url }}" data-mime="{{ item.mime }}" data-filename="{{ item.filename }}">{{ item.filename }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% if widget_data.before %}<button type="button" data-file-more="{{ widget_data.before }}">Load more files</button>{% endif %}
+  {% endif %}
+  <output aria-live="polite" data-file-status></output>
+  <script type="module" src="{{ widget_data.prefix }}/_assets/picker.js"></script>
+</fieldset>

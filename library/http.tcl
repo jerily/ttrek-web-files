@@ -1,0 +1,227 @@
+# Read a package-owned UTF-8 resource.
+proc ::ttrek::web::files::resource {dir name} {
+    variable root
+    set channel [open [file join $root $dir $name] r]
+    try {chan configure $channel -encoding utf-8; read $channel} finally {close $channel}
+}
+
+# Compile static operations once per interpreter for use by every mounted instance.
+proc ::ttrek::web::files::validators {} {
+    variable operations
+    variable root
+    if {![info exists operations]} {
+        package require topenapi
+        set definitions [::ttrek::web::user::read_operations [file join $root schemas operations.json] {}]
+        set compiled {}
+        try {
+            dict for {key schema} $definitions {dict set compiled $key [::topenapi::compile $schema]}
+        } on error {message options} {
+            foreach parser [dict values $compiled] {$parser destroy}
+            return -options $options $message
+        }
+        set operations $compiled
+    }
+    return $operations
+}
+
+# Install native library routes and retain the account mount and publication callback.
+proc ::ttrek::web::files::mount {router args} {
+    package require ttrek-web-user
+    set mount [::ttrek::web::core::options {-prefix /files -store {} -user {} -read-authorize {}} {*}$args]
+    foreach key {-user -store} {if {[dict get $mount $key] eq {}} {error "$key is required"}}
+    set prefix [::ttrek::web::core::normalize_prefix [dict get $mount -prefix] false]
+    dict set mount -prefix $prefix
+    validators
+    set manifest [::ttrek::web::core::manifest ttrek-web-files]
+    ::ttrek::web::core::install $router [::ttrek::web::core::route_plan $manifest $prefix $mount]
+    return $mount
+}
+
+# Register the picker against this particular file library and account mount.
+proc ::ttrek::web::files::register_widgets {registry store prefix auth} {
+    $registry register ttrek-web-files [dict create -prefix $prefix -store $store -user $auth]
+}
+
+# Resolve the current owner from the authenticated session.
+proc ::ttrek::web::files::current_owner {mount request context} {
+    dict getdef [::ttrek::web::user::current_user [dict get $mount -user] $request $context] id {}
+}
+
+# Attach a selected file on behalf of the authenticated editor in the caller's transaction.
+proc ::ttrek::web::files::attach_selected {mount request context id target} {
+    set owner [current_owner $mount $request $context]
+    if {$owner eq {}} {fail 403 "Sign in to attach a file."}
+    attach [dict get $mount -store] $owner $id $target
+}
+
+# Return typed template fields for a client-visible file, without storage coordinates.
+proc ::ttrek::web::files::item_fields {mount row} {
+    set id [dict get $row id]
+    dict create id [list S $id] filename [list S [dict get $row filename]] mime [list S [dict get $row mime]] \
+        size [list N [dict get $row size]] url [list S [dict get $mount -prefix]/read/$id]
+}
+
+# Collect the picker configuration and first page of owned choices.
+proc ::ttrek::web::files::picker_fields {mount properties request context} {
+    set p [::ttrek::web::core::options {mode both accept {} name file_id} {*}$properties]
+    set mode [dict get $p mode]
+    if {$mode ni {both upload existing}} {fail 400 "Invalid file picker mode."}
+    set name [dict get $p name]
+    if {![regexp {^[A-Za-z][A-Za-z0-9_]{0,63}$} $name]} {fail 400 "Invalid file field name."}
+    set accept [dict get $p accept]
+    set types [mime_filter [dict get $mount -store] $accept]
+    set owner [current_owner $mount $request $context]
+    if {$owner eq {}} {fail 403 "Sign in to select files."}
+    set prefix [dict get $mount -prefix]
+    set data [dict create prefix [list S $prefix] name [list S $name] filter [list S $accept] accept [list S [join $types ,]] \
+        upload [list BOOL [expr {$mode ne "existing"}]] existing [list BOOL [expr {$mode ne "upload"}]] \
+        csrf [list S [::ttrek::web::user::csrf [dict get $mount -user] issue $request $context {}]]]
+    set rows {}
+    if {$mode ne "upload"} {set rows [list_owned [dict get $mount -store] $owner $accept {} 51]}
+    dict set data items [list L [lmap row [lrange $rows 0 49] {list M [item_fields $mount $row]}]]
+    dict set data before [list S [expr {[llength $rows] > 50 ? [dict get [lindex $rows 49] id] : ""}]]
+    return $data
+}
+
+# Render a picker within a native content editor without nesting HTML forms.
+proc ::ttrek::web::files::picker_html {mount props request context} {
+    set fields [picker_fields $mount $props $request $context]
+    ::jinja2::render [resource templates picker.jinja] [::tjson::typed_to_json [list M [dict create widget_data [list M $fields]]]]
+}
+
+# Decode the bounded query string into the same fields used for validation and lookup.
+proc ::ttrek::web::files::query {request} {
+    set raw [dict getdef $request queryString {}]
+    if {$raw eq {}} {return [dict getdef $request queryStringParameters {}]}
+    if {[string length $raw] > 2048} {fail 400 "Invalid file query."}
+    set values {}
+    foreach pair [split $raw &] {
+        set at [string first = $pair]
+        if {$at < 1} {fail 400 "Invalid file query."}
+        set key [::ttrek::web::user::decode [string range $pair 0 [expr {$at-1}]]]
+        if {[dict exists $values $key] || $key ni {before accept}} {fail 400 "Invalid file query."}
+        dict set values $key [::ttrek::web::user::decode [string range $pair [expr {$at+1}] end]]
+    }
+    return $values
+}
+
+# Validate the OpenAPI operation; binary buffers are checked separately in accept.
+proc ::ttrek::web::files::validate {action request params query form} {
+    dict set request httpMethod [dict get $request method]
+    dict set request pathParameters $params
+    dict set request queryStringParameters $query
+    set arguments {}
+    if {$action eq "remove"} {lappend arguments [dict create fields $form]} else {
+        # The OpenAPI adapter accepts text and form bodies; upload bytes stay native.
+        dict unset request body
+        dict set request isBase64Encoded false
+    }
+    set normalized [::topenapi::from_twebserver $request {*}$arguments]
+    if {![dict get [[dict get [validators] $action] validate $normalized] valid]} {fail 400 "Invalid request fields."}
+}
+
+# Construct a private HTTP response and explicitly identify any binary representation.
+proc ::ttrek::web::files::response {status mime body {binary false}} {
+    set headers [dict create content-type $mime cache-control {private, no-store} x-content-type-options nosniff]
+    if {$binary} {set body [binary encode base64 -maxlen 0 $body]}
+    dict create statusCode $status headers $headers body $body isBase64Encoded $binary
+}
+
+# Serve originals and derivatives after verifying the owner or host publication policy.
+proc ::ttrek::web::files::read_response {mount request context params owner} {
+    set store [dict get $mount -store]
+    set row [record $store [dict get $params id]]
+    if {$owner ne [dict get $row owner]} {
+        set authorize [dict get $mount -read-authorize]
+        if {$authorize eq {} || ![{*}$authorize $row $request $context]} {fail 404 "File not found."}
+    }
+    set item [content $store [dict get $row id] [dict getdef $params width {}]]
+    set result [response 200 [dict get $item mime] [dict get $item bytes] true]
+    if {![resizable [dict get $item mime]]} {
+        dict set result headers content-disposition attachment
+        dict set result headers content-security-policy sandbox
+    }
+    return $result
+}
+
+# Process one library operation with request-time authorization and typed inputs.
+proc ::ttrek::web::files::handle {mount action request context params} {
+    set store [dict get $mount -store]
+    set query {}
+    if {$action in {library items}} {set query [query $request]}
+    set owner {}
+    if {$action ne "asset"} {set owner [current_owner $mount $request $context]}
+    if {$owner eq {} && $action ni {asset original variant}} {fail 401 "Sign in to access your files."}
+    set form {}
+    if {$action eq "remove"} {set form [::ttrek::web::user::form $request 2048]}
+    validate $action $request $params $query $form
+    if {$action in {upload remove}} {
+        set token [expr {$action eq "remove" ? [dict get $form csrf] : [::ttrek::web::user::header $request x-csrf-token]}]
+        if {![::ttrek::web::user::csrf [dict get $mount -user] verify $request $context $token]} {fail 403 "Invalid form token."}
+    }
+    switch -- $action {
+        asset {return [response 200 text/javascript [resource assets picker.js]]}
+        original - variant {return [read_response $mount $request $context $params $owner]}
+        remove {
+            remove $store $owner [dict get $params id]
+            set result [response 303 text/plain {}]
+            dict set result headers location [dict get $mount -prefix]/
+            return $result
+        }
+        upload {
+            set name [::ttrek::web::user::decode [::ttrek::web::user::header $request x-file-name]]
+            set mime [string tolower [::ttrek::web::user::header $request x-file-mime]]
+            set bytes [dict getdef $request body {}]
+            if {[dict getdef $request isBase64Encoded false]} {
+                if {[string length $bytes] > 4 * (([dict get $store -max-bytes] + 2) / 3)} {fail 413 "File is too large."}
+                if {[catch {binary decode base64 -strict $bytes} bytes]} {fail 400 "Invalid binary upload."}
+            }
+            set fields [item_fields $mount [accept $store $owner $name $mime $bytes]]
+            return [response 201 application/json [::tjson::typed_to_json [list M $fields]]]
+        }
+        items - library {
+            set rows [list_owned $store $owner [dict getdef $query accept {}] [dict getdef $query before {}] 51]
+            set next [expr {[llength $rows] > 50 ? [dict get [lindex $rows 49] id] : ""}]
+            set fields [dict create items [list L [lmap row [lrange $rows 0 49] {list M [item_fields $mount $row]}]] \
+                before [list S $next]]
+            if {$action eq "items"} {return [response 200 application/json [::tjson::typed_to_json [list M $fields]]]}
+            set picker [picker_fields $mount {mode upload} $request $context]
+            dict set fields widget_data [list M $picker]
+            dict set fields prefix [list S [dict get $mount -prefix]]
+            set templates [dict create picker.jinja [resource templates picker.jinja]]
+            set body [::jinja2::render [resource templates library.jinja] [::tjson::typed_to_json [list M $fields]] -templates $templates]
+            return [response 200 {text/html; charset=utf-8} $body]
+        }
+    }
+}
+
+# Translate known library and account validation failures into HTTP responses.
+proc ::ttrek::web::files::dispatch {mount action request context params} {
+    try {handle $mount $action $request $context $params} trap {WEB FILES} {message options} {
+        return [response [lindex [dict get $options -errorcode] 2] text/plain $message]
+    } trap {WEB USER} {message options} {
+        return [response [lindex [dict get $options -errorcode] 2] text/plain $message]
+    }
+}
+
+# Expose only member metadata and the mount-local URL through the trusted safe-command backend.
+proc ::ttrek::web::files::member_files {mount operation owner args} {
+    set store [dict get $mount -store]
+    try {
+        switch -- $operation {
+            get {set records [list [lookup $store $owner [lindex $args 0]]]}
+            list {set records [list_owned $store $owner {*}$args]}
+            default {fail 400 "Unknown file operation."}
+        }
+    } trap {WEB FILES} {message options} {
+        return -code error -errorcode [list TTREK DATA [lindex [dict get $options -errorcode] 2]] $message
+    }
+    set result {}
+    foreach row $records {
+        set fields {}
+        dict for {name typed} [item_fields $mount $row] {dict set fields $name [lindex $typed 1]}
+        lappend result $fields
+    }
+    if {$operation eq "get"} {return [lindex $result 0]}
+    return $result
+}

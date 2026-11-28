@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "tables": [
+    {
+      "name": "web_files",
+      "columns": {
+        "scope": {
+          "type": "varchar",
+          "length": 128,
+          "not_null": true
+        },
+        "id": {
+          "type": "varchar",
+          "length": 32,
+          "not_null": true
+        },
+        "owner": {
+          "type": "varchar",
+          "length": 128,
+          "not_null": true
+        },
+        "filename": {
+          "type": "varchar",
+          "length": 255,
+          "not_null": true
+        },
+        "mime": {
+          "type": "varchar",
+          "length": 80,
+          "not_null": true
+        },
+        "size": {
+          "type": "bigint",
+          "not_null": true
+        },
+        "object_key": {
+          "type": "text",
+          "not_null": true
+        },
+        "state": {
+          "type": "varchar",
+          "length": 12,
+          "not_null": true
+        },
+        "callback_state": {
+          "type": "varchar",
+          "length": 12,
+          "not_null": true
+        },
+        "callback_at": {
+          "type": "bigint",
+          "not_null": true
+        },
+        "serial": {
+          "type": "bigint",
+          "not_null": true
+        }
+      },
+      "primary_key": [
+        "scope",
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "web_files_owner",
+          "columns": [
+            "scope",
+            "owner",
+            "state",
+            "id"
+          ]
+        },
+        {
+          "name": "web_files_callbacks",
+          "columns": [
+            "scope",
+            "callback_state",
+            "callback_at"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "web_file_variants",
+      "columns": {
+        "scope": {
+          "type": "varchar",
+          "length": 128,
+          "not_null": true
+        },
+        "id": {
+          "type": "varchar",
+          "length": 32,
+          "not_null": true
+        },
+        "width": {
+          "type": "integer",
+          "not_null": true
+        },
+        "actual_width": {
+          "type": "integer",
+          "not_null": true
+        },
+        "actual_height": {
+          "type": "integer",
+          "not_null": true
+        },
+        "size": {
+          "type": "bigint",
+          "not_null": true
+        },
+        "object_key": {
+          "type": "text",
+          "not_null": true
+        },
+        "state": {
+          "type": "varchar",
+          "length": 12,
+          "not_null": true
+        }
+      },
+      "primary_key": [
+        "scope",
+        "id",
+        "width"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "web_file_attachments",
+      "columns": {
+        "scope": {
+          "type": "varchar",
+          "length": 128,
+          "not_null": true
+        },
+        "id": {
+          "type": "varchar",
+          "length": 32,
+          "not_null": true
+        },
+        "target": {
+          "type": "varchar",
+          "length": 512,
+          "not_null": true
+        }
+      },
+      "primary_key": [
+        "scope",
+        "id",
+        "target"
+      ],
+      "indexes": [
+        {
+          "name": "web_files_targets",
+          "columns": [
+            "scope",
+            "target"
+          ]
+        }
+      ]
+    }
+  ]
+}

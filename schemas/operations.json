@@ -1,0 +1,172 @@
+{
+  "library": {
+    "operationId": "library",
+    "parameters": [
+      {
+        "name": "before",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": false
+      },
+      {
+        "name": "accept",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "required": false
+      }
+    ]
+  },
+  "items": {
+    "operationId": "items",
+    "parameters": [
+      {
+        "name": "before",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": false
+      },
+      {
+        "name": "accept",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "required": false
+      }
+    ]
+  },
+  "asset": {
+    "operationId": "asset"
+  },
+  "upload": {
+    "operationId": "upload",
+    "parameters": [
+      {
+        "name": "content-type",
+        "in": "header",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "application/octet-stream"
+          ]
+        },
+        "required": true
+      },
+      {
+        "name": "x-file-name",
+        "in": "header",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3072
+        },
+        "required": true
+      },
+      {
+        "name": "x-file-mime",
+        "in": "header",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "required": true
+      },
+      {
+        "name": "x-csrf-token",
+        "in": "header",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "required": true
+      }
+    ]
+  },
+  "original": {
+    "operationId": "original",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": true
+      }
+    ]
+  },
+  "variant": {
+    "operationId": "variant",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": true
+      },
+      {
+        "name": "width",
+        "in": "path",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        },
+        "required": true
+      }
+    ]
+  },
+  "remove": {
+    "operationId": "remove",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": true
+      }
+    ],
+    "requestBody": {
+      "required": true,
+      "content": {
+        "application/x-www-form-urlencoded": {
+          "schema": {
+            "type": "object",
+            "required": [
+              "csrf"
+            ],
+            "properties": {
+              "csrf": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  }
+}

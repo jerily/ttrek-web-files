@@ -1,0 +1,239 @@
+{
+  "format": "ttrek-web-app/1",
+  "package": "ttrek-web-files",
+  "summary": "Mount a private file library and upload picker.",
+  "mount": {
+    "command": "::ttrek::web::files::mount",
+    "prefix": {
+      "option": "-prefix",
+      "default": "/files",
+      "allowRoot": false
+    },
+    "docs": "README.md",
+    "safeInterpCommand": "files",
+    "safeInterpTarget": "::ttrek::web::files::safe_interp_files",
+    "safeInterpBinding": "instances"
+  },
+  "widgets": {
+    "namespace": "files",
+    "elements": {
+      "picker": {
+        "template": "picker.jinja",
+        "access": {
+          "signedIn": true
+        },
+        "properties": {
+          "mode": {
+            "type": "string",
+            "default": "both"
+          },
+          "accept": {
+            "type": "string",
+            "default": ""
+          },
+          "name": {
+            "type": "string",
+            "default": "file_id"
+          }
+        },
+        "prepare": [
+          "::ttrek::web::files::picker_fields",
+          {
+            "bind": "config"
+          }
+        ]
+      }
+    }
+  },
+  "inputs": {},
+  "router": {
+    "engine": "tpathexp",
+    "strict": true
+  },
+  "routerMiddleware": [],
+  "routes": [
+    {
+      "id": "library",
+      "summary": "Browse the signed-in member\u2019s library.",
+      "methods": [
+        "GET"
+      ],
+      "path": "",
+      "handler": [
+        "::ttrek::web::files::dispatch",
+        {
+          "bind": "config"
+        },
+        "library"
+      ],
+      "access": {
+        "signedIn": true
+      }
+    },
+    {
+      "id": "library.slash",
+      "summary": "Browse the file library.",
+      "methods": [
+        "GET"
+      ],
+      "path": "/",
+      "handler": [
+        "::ttrek::web::files::dispatch",
+        {
+          "bind": "config"
+        },
+        "library"
+      ],
+      "access": {
+        "signedIn": true
+      }
+    },
+    {
+      "id": "asset",
+      "summary": "Load the file picker.",
+      "methods": [
+        "GET"
+      ],
+      "path": "/_assets/picker.js",
+      "handler": [
+        "::ttrek::web::files::dispatch",
+        {
+          "bind": "config"
+        },
+        "asset"
+      ]
+    },
+    {
+      "id": "upload",
+      "summary": "Save one binary upload.",
+      "methods": [
+        "POST"
+      ],
+      "path": "/upload",
+      "handler": [
+        "::ttrek::web::files::dispatch",
+        {
+          "bind": "config"
+        },
+        "upload"
+      ],
+      "access": {
+        "signedIn": true
+      }
+    },
+    {
+      "id": "items",
+      "summary": "Page through owned files.",
+      "methods": [
+        "GET"
+      ],
+      "path": "/items",
+      "handler": [
+        "::ttrek::web::files::dispatch",
+        {
+          "bind": "config"
+        },
+        "items"
+      ],
+      "access": {
+        "signedIn": true
+      }
+    },
+    {
+      "id": "original",
+      "summary": "Read the authorized original.",
+      "methods": [
+        "GET"
+      ],
+      "path": "/read/:id",
+      "handler": [
+        "::ttrek::web::files::dispatch",
+        {
+          "bind": "config"
+        },
+        "original"
+      ]
+    },
+    {
+      "id": "variant",
+      "summary": "Read an authorized image variant.",
+      "methods": [
+        "GET"
+      ],
+      "path": "/read/:id/:width",
+      "handler": [
+        "::ttrek::web::files::dispatch",
+        {
+          "bind": "config"
+        },
+        "variant"
+      ]
+    },
+    {
+      "id": "remove",
+      "summary": "Delete an unattached owned file.",
+      "methods": [
+        "POST"
+      ],
+      "path": "/delete/:id",
+      "handler": [
+        "::ttrek::web::files::dispatch",
+        {
+          "bind": "config"
+        },
+        "remove"
+      ],
+      "access": {
+        "signedIn": true
+      }
+    }
+  ],
+  "callbacks": {
+    "store.on_upload": {
+      "arguments": [
+        "store",
+        "file"
+      ],
+      "returns": "Ignored",
+      "summary": "Notify the host after the original and metadata are durable. A failed callback stays pending for retry."
+    },
+    "mount.read_authorize": {
+      "arguments": [
+        "file",
+        "request",
+        "context"
+      ],
+      "returns": "Boolean",
+      "summary": "Authorize non-owner reads through a current published attachment."
+    }
+  },
+  "commands": {
+    "::ttrek::web::files::attach": {
+      "arguments": [
+        "store",
+        "owner",
+        "id",
+        "target"
+      ],
+      "returns": "File ID",
+      "summary": "Attach an owned file to a host-authorized target in the caller\u2019s transaction."
+    },
+    "::ttrek::web::files::resize": {
+      "arguments": [
+        "store",
+        "id",
+        "widths"
+      ],
+      "returns": "Ready variants",
+      "summary": "Create any missing WebP widths from the original in memory."
+    },
+    "::ttrek::web::files::retry_callbacks": {
+      "arguments": [
+        "store",
+        "?limit?"
+      ],
+      "returns": "Successful deliveries",
+      "summary": "Reconcile storage and redeliver a bounded batch of pending upload notifications."
+    }
+  }
+}
