@@ -68,7 +68,11 @@ proc ::ttrek::web::files::item_fields {mount row} {
 
 # Collect the picker configuration and first page of owned choices.
 proc ::ttrek::web::files::picker_fields {mount properties request context} {
-    set p [::ttrek::web::core::options {mode both accept {} name file_id} {*}$properties]
+    set p [::ttrek::web::core::options {mode both accept {} name file_id visibility {} multiple false show_selected true} {*}$properties]
+    set visibility [file_visibility [dict get $p visibility]]
+    foreach flag {multiple show_selected} {
+        if {![string is boolean -strict [dict get $p $flag]]} {fail 400 "Invalid file picker $flag."}
+    }
     set mode [dict get $p mode]
     if {$mode ni {both upload existing}} {fail 400 "Invalid file picker mode."}
     set name [dict get $p name]
@@ -81,6 +85,8 @@ proc ::ttrek::web::files::picker_fields {mount properties request context} {
     set data [dict create prefix [list S $prefix] name [list S $name] filter [list S $accept] accept [list S [join $types ,]] \
         upload [list BOOL [expr {$mode ne "existing"}]] existing [list BOOL [expr {$mode ne "upload"}]] \
         csrf [list S [::ttrek::web::user::csrf [dict get $mount -user] issue $request $context {}]]]
+    dict set data visibility [list S $visibility]
+    foreach flag {multiple show_selected} {dict set data $flag [list BOOL [expr {!![dict get $p $flag]}]]}
     set rows {}
     if {$mode ne "upload"} {set rows [list_owned [dict get $mount -store] $owner $accept {} 51]}
     dict set data items [list L [lmap row [lrange $rows 0 49] {list M [item_fields $mount $row]}]]
@@ -116,7 +122,7 @@ proc ::ttrek::web::files::validate {action request params query form} {
     dict set request pathParameters $params
     dict set request queryStringParameters $query
     set arguments {}
-    if {$action eq "remove"} {lappend arguments [dict create fields $form]} else {
+    if {$action in {remove select}} {lappend arguments [dict create fields $form]} else {
         # The OpenAPI adapter accepts text and form bodies; upload bytes stay native.
         dict unset request body
         dict set request isBase64Encoded false
@@ -138,11 +144,25 @@ proc ::ttrek::web::files::read_response {mount request context params owner} {
     set row [record $store [dict get $params id]]
     if {$owner ne [dict get $row owner]} {
         set authorize [dict get $mount -read-authorize]
-        if {$authorize eq {} || ![{*}$authorize $row $request $context]} {fail 404 "File not found."}
+        if {$authorize ne {}} {
+            if {![{*}$authorize $row $request $context]} {fail 404 "File not found."}
+        } elseif {[dict get $row visibility] ne "public" || ![attached $store [dict get $row id]]} {
+            fail 404 "File not found."
+        }
     }
-    set item [content $store [dict get $row id] [dict getdef $params width {}]]
-    set result [response 200 [dict get $item mime] [dict get $item bytes] true]
-    if {![resizable [dict get $item mime]]} {
+    return [delivery_response $store $row [dict getdef $params width {}]]
+}
+
+# Called only after the mount or host has authorized this attachment.
+proc ::ttrek::web::files::delivery_response {store row {width {}}} {
+    lassign [content_object $store $row $width] key mime
+    if {[dict get $store -aws-enabled] && [dict get $row visibility] eq "private" && [attached $store [dict get $row id]]} {
+        set result [response 302 text/plain {}]
+        dict set result headers location [object $store presign $key]
+        return $result
+    }
+    set result [response 200 $mime [object $store get $key] true]
+    if {![resizable $mime]} {
         dict set result headers content-disposition attachment
         dict set result headers content-security-policy sandbox
     }
@@ -155,16 +175,17 @@ proc ::ttrek::web::files::handle {mount action request context params} {
     set query {}
     if {$action in {library items}} {set query [query $request]}
     set owner {}
-    if {$action ne "asset"} {set owner [current_owner $mount $request $context]}
-    if {$owner eq {} && $action ni {asset original variant}} {fail 401 "Sign in to access your files."}
+    if {$action ni {asset stylesheet}} {set owner [current_owner $mount $request $context]}
+    if {$owner eq {} && $action ni {asset stylesheet original variant}} {fail 401 "Sign in to access your files."}
     set form {}
-    if {$action eq "remove"} {set form [::ttrek::web::core::form $request 2048]}
+    if {$action in {remove select}} {set form [::ttrek::web::core::form $request 2048]}
     validate $action $request $params $query $form
-    if {$action in {upload remove}} {
-        set token [expr {$action eq "remove" ? [dict get $form csrf] : [::ttrek::web::core::header $request x-csrf-token]}]
+    if {$action in {upload remove select}} {
+        set token [expr {$action ne "upload" ? [dict get $form csrf] : [::ttrek::web::core::header $request x-csrf-token]}]
         if {![::ttrek::web::user::csrf [dict get $mount -user] verify $request $context $token]} {fail 403 "Invalid form token."}
     }
     switch -- $action {
+        stylesheet {return [response 200 text/css [resource assets picker.css]]}
         asset {return [response 200 text/javascript [resource assets picker.js]]}
         original - variant {return [read_response $mount $request $context $params $owner]}
         remove {
@@ -172,6 +193,10 @@ proc ::ttrek::web::files::handle {mount action request context params} {
             set result [response 303 text/plain {}]
             dict set result headers location [dict get $mount -prefix]/
             return $result
+        }
+        select {
+            set row [select_owned $store $owner [dict get $params id] [dict get $form visibility]]
+            return [response 200 application/json [::tjson::typed_to_json [list M [item_fields $mount $row]]]]
         }
         upload {
             set name [::ttrek::web::core::decode [::ttrek::web::core::header $request x-file-name]]
@@ -181,7 +206,9 @@ proc ::ttrek::web::files::handle {mount action request context params} {
                 if {[string length $bytes] > 4 * (([dict get $store -max-bytes] + 2) / 3)} {fail 413 "File is too large."}
                 if {[catch {binary decode base64 -strict $bytes} bytes]} {fail 400 "Invalid binary upload."}
             }
-            set fields [item_fields $mount [accept $store $owner $name $mime $bytes]]
+            set visibility [::ttrek::web::core::header $request x-file-visibility]
+            if {$visibility eq {}} {set visibility private}
+            set fields [item_fields $mount [accept $store $owner $name $mime $bytes $visibility]]
             return [response 201 application/json [::tjson::typed_to_json [list M $fields]]]
         }
         items - library {
@@ -190,7 +217,7 @@ proc ::ttrek::web::files::handle {mount action request context params} {
             set fields [dict create items [list L [lmap row [lrange $rows 0 49] {list M [item_fields $mount $row]}]] \
                 before [list S $next]]
             if {$action eq "items"} {return [response 200 application/json [::tjson::typed_to_json [list M $fields]]]}
-            set picker [picker_fields $mount {mode upload} $request $context]
+            set picker [picker_fields $mount {mode upload visibility private multiple true} $request $context]
             dict set fields widget_data [list M $picker]
             dict set fields prefix [list S [dict get $mount -prefix]]
             dict set fields title [list S {My files}]
@@ -248,7 +275,7 @@ proc ::ttrek::web::files::member_write {mount operation owner args} {
             set fields {ok 1}
             dict for {key value} [item_fields $mount $row] {dict set fields $key [lindex $value 1]}
             lappend results $fields
-            if {[dict get $row callback_state] eq "pending"} {lappend pending $row}
+            if {[dict get $row callback_state] eq "pending"} {dict set pending [dict get $row id] $row}
         } trap {WEB FILES} {message opts} {
             lappend results [dict create ok 0 status [lindex [dict get $opts -errorcode] 2] error $message]
         } on error {} {
@@ -256,7 +283,7 @@ proc ::ttrek::web::files::member_write {mount operation owner args} {
         }
     }
     if {[llength $pending]} {
-        set notify [list ::ttrek::web::files::notify_batch [dict getdef $store -committed-store $store] $pending]
+        set notify [list ::ttrek::web::files::notify_batch [dict getdef $store -committed-store $store] [dict values $pending]]
         if {[namespace which ::ttrek::web::adapters::after_request] eq {} ||
             ![::ttrek::web::adapters::after_request $notify]} {{*}$notify}
     }

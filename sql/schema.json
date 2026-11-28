@@ -54,6 +54,19 @@
         "serial": {
           "type": "bigint",
           "not_null": true
+        },
+        "sha256": {
+          "type": "varchar",
+          "length": 64
+        },
+        "visibility": {
+          "type": "varchar",
+          "length": 8,
+          "not_null": true,
+          "default": "private"
+        },
+        "retired_key": {
+          "type": "text"
         }
       },
       "primary_key": [
@@ -76,6 +89,15 @@
             "scope",
             "callback_state",
             "callback_at"
+          ]
+        },
+        {
+          "name": "web_files_digest",
+          "columns": [
+            "scope",
+            "owner",
+            "sha256",
+            "visibility"
           ]
         }
       ]
@@ -159,6 +181,34 @@
           ]
         }
       ]
+    },
+    {
+      "name": "web_file_blobs",
+      "columns": {
+        "storage_id": {
+          "type": "varchar",
+          "length": 64,
+          "not_null": true
+        },
+        "sha256": {
+          "type": "varchar",
+          "length": 64,
+          "not_null": true
+        },
+        "object_key": {
+          "type": "text",
+          "not_null": true
+        },
+        "refs": {
+          "type": "bigint",
+          "not_null": true
+        }
+      },
+      "primary_key": [
+        "storage_id",
+        "sha256"
+      ],
+      "indexes": []
     }
   ]
 }

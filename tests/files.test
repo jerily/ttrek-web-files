@@ -144,7 +144,7 @@ test http {operation schemas, binary round trip, owner-only access, hosted picke
     set invalid [$::suite::router dispatch [dict replace $req path /wiki/files/read/bad]]
     set page [$::suite::router dispatch [dict replace $req path /wiki/files/]]
     set json [$::suite::router dispatch [dict replace $req path /wiki/files/items queryString accept=image%2F%2A]]
-    set picker [::ttrek::web::files::picker_html $::suite::mount {mode existing name thumbnail_id accept image/*} $req {}]
+    set picker [::ttrek::web::files::picker_html $::suite::mount {mode existing visibility private name thumbnail_id accept image/*} $req {}]
     set foreign [$::suite::router dispatch [dict replace $req method POST path /wiki/files/upload \
         headers [dict merge $::suite::headers {Origin https://external.invalid content-type application/octet-stream \
             x-file-name photo.png x-file-mime image/png x-csrf-token wrong}] body $bytes]]
@@ -229,10 +229,16 @@ test aws-adapter {signed PUT and GET preserve real binary uploads through the lo
         set thumb [dict get [::ttrek::web::files::content $store $id 24] bytes]
         set gd [GD create_from_webp_data #auto $thumb]
         try {set dimensions [list [$gd width] [$gd height]]} finally {rename $gd {}}
+        ::ttrek::web::files::attach $store alice $id asset
+        set cloud [dict replace $store -aws-enabled true]
+        set delivery [::ttrek::web::files::delivery_response $cloud $file]
+        set download [::trequests::request GET [dict get $delivery headers location]]
+        try {set signed [expr {[$download status_code] == 200 && [$download content] eq $bytes}]} finally {$download destroy}
+        ::ttrek::web::files::detach $store $id asset
         ::ttrek::web::files::remove $store alice $id
-        list $ok $dimensions [$client ls $bucket]
+        list $ok $dimensions $signed [$client ls $bucket]
     } finally {$client destroy}
-} -cleanup ::suite::cleanup -result {1 {24 16} {}}
+} -cleanup ::suite::cleanup -result {1 {24 16} 1 {}}
 
 # Model a delayed S3 PUT accepted after another request completed the first round of deletion.
 proc ::suite::late_variant {operation bucket key args} {
@@ -303,7 +309,7 @@ test storage-choice {backend overrides, binary disk I/O, scope isolation and del
     set other [::ttrek::web::files::create {*}$settings -scope second -aws-enabled false]
     set file [::ttrek::web::files::accept $disk editor plan.pdf application/pdf "%PDF-1.5\x00\xff"]
     set id [dict get $file id]
-    set path [file join $directory s3_files media originals first $id]
+    set path [file join $directory s3_files media [dict get $file object_key]]
     set result [list [namespace tail [lindex [dict get $cloud -storage] 0]] [expr {[dict get $default -storage] eq [dict get $disk -storage]}] \
         [file exists $path] [catch {::ttrek::web::files::content $other $id}] \
         [expr {[dict get [::ttrek::web::files::content $disk $id] bytes] eq "%PDF-1.5\x00\xff"}]]
@@ -314,6 +320,63 @@ test storage-choice {backend overrides, binary disk I/O, scope isolation and del
     ::tcltest::removeDirectory $directory
     ::suite::cleanup
 } -result {remote 1 1 1 1 0 1}
+
+test shared-original {one object, isolated identities, visibility-specific selection and last-reference deletion} -setup ::suite::setup -body {
+    set store $::suite::store
+    set other [dict replace $store -scope second -key-prefix elsewhere]
+    set a [::ttrek::web::files::accept $store alice first.pdf application/pdf %PDF-1]
+    set retry [::ttrek::web::files::accept $store alice again.pdf application/pdf %PDF-1]
+    set b [::ttrek::web::files::accept $other bob other.pdf application/pdf %PDF-1]
+    set public [::ttrek::web::files::select_owned $store alice [dict get $a id] public]
+    set aid [dict get $a id]
+    set bid [dict get $b id]
+    set pid [dict get $public id]
+    set checks [list $::suite::writes [expr {$aid eq [dict get $retry id] && $aid ne $bid && $aid ne $pid}] \
+        [catch {::ttrek::web::files::lookup $other bob $aid}] [dict get $public visibility]]
+    ::ttrek::web::files::remove $store alice $aid
+    ::ttrek::web::files::remove $store alice $pid
+    lappend checks [dict get [::ttrek::web::files::content $other $bid] bytes]
+    ::ttrek::web::files::remove $other bob $bid
+    lappend checks [dict size [dict get $::suite::objects test]]
+} -cleanup ::suite::cleanup -result {1 1 1 public %PDF-1 0}
+
+test file-visibility {stable links authorize first and sign private attached S3 reads on demand} -setup ::suite::setup -body {
+    set store $::suite::store
+    set file [::ttrek::web::files::accept $store $::suite::owner secret.pdf application/pdf %PDF-1]
+    set id [dict get $file id]
+    set public [::ttrek::web::files::select_owned $store $::suite::owner $id public]
+    set pid [dict get $public id]
+    set guest [dict create method GET path /wiki/files/read/$pid headers {}]
+    set results [list [dict get [$::suite::router dispatch $guest] statusCode]]
+    ::ttrek::web::files::attach $store $::suite::owner $pid /published
+    lappend results [dict get [$::suite::router dispatch $guest] statusCode]
+    ::ttrek::web::files::attach $store $::suite::owner $id /private
+    lappend results [dict get [$::suite::router dispatch [dict replace $guest path /wiki/files/read/$id]] statusCode]
+    set s3 [dict replace $store -aws-enabled true -storage [list ::ttrek::web::files::remote \
+        {region us-east-1 aws_access_key_id test aws_secret_access_key test}]]
+    set signed [::ttrek::web::files::delivery_response $s3 $file]
+    lappend results [dict get $signed statusCode] [string match {*X-Amz-Expires=300*X-Amz-Signature=*} [dict get $signed headers location]]
+} -cleanup ::suite::cleanup -result {404 200 404 302 1}
+
+test legacy-blobs {maintenance adopts legacy keys without breaking attached IDs} -setup ::suite::setup -body {
+    set store $::suite::store
+    set ids {}
+    foreach owner {alice bob} {
+        set id file_[::ksuid::generate_ksuid]
+        lappend ids $id
+        set key [::ttrek::web::files::object_key $store originals $id]
+        ::suite::storage put test $key %PDF-1 application/pdf
+        set row [dict create scope site owner $owner id $id size 6 mime application/pdf filename legacy.pdf object_key $key \
+            state ready callback_state done callback_at 0 serial 0]
+        ::tpersist::db_execute $::suite::db [::tpersist::db_values [::tpersist::db_insert web_files] $row]
+        ::ttrek::web::files::attach $store $owner $id /kept
+    }
+    ::ttrek::web::files::migrate_originals $store 10
+    set items [::ttrek::web::files::attachments $store /kept]
+    list [llength $items] [dict size [dict get $::suite::objects test]] \
+        [lsort -unique [lmap row $items {dict get $row sha256}]] \
+        [lmap id $ids {dict get [::ttrek::web::files::content $store $id] bytes}]
+} -cleanup ::suite::cleanup -result [list 2 1 [::thashlib::sha256 -hex %PDF-1] {%PDF-1 %PDF-1}]
 
 set failed $::tcltest::numTests(Failed)
 ::tcltest::cleanupTests

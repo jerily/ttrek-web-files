@@ -8,6 +8,7 @@
     "tcl": "^9.1.0",
     "ttrek-web-core": "^0.2.3",
     "ttrek-web-user": "^2.0.0",
+    "thashlib": "^0.1.0",
     "tpersist": "^0.1.13",
     "tpathexp": "^1.2.0",
     "tjson": "^1.0.30",

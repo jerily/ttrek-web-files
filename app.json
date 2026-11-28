@@ -34,6 +34,17 @@
           "name": {
             "type": "string",
             "default": "file_id"
+          },
+          "visibility": {
+            "type": "string"
+          },
+          "multiple": {
+            "type": "string",
+            "default": "false"
+          },
+          "show_selected": {
+            "type": "string",
+            "default": "true"
           }
         },
         "prepare": [
@@ -101,6 +112,21 @@
           "bind": "config"
         },
         "asset"
+      ]
+    },
+    {
+      "id": "stylesheet",
+      "summary": "Style the file picker.",
+      "methods": [
+        "GET"
+      ],
+      "path": "/_assets/picker.css",
+      "handler": [
+        "::ttrek::web::files::dispatch",
+        {
+          "bind": "config"
+        },
+        "stylesheet"
       ]
     },
     {
@@ -182,6 +208,24 @@
           "bind": "config"
         },
         "remove"
+      ],
+      "access": {
+        "signedIn": true
+      }
+    },
+    {
+      "id": "select",
+      "summary": "Select an owned file with the requested visibility.",
+      "methods": [
+        "POST"
+      ],
+      "path": "/select/:id",
+      "handler": [
+        "::ttrek::web::files::dispatch",
+        {
+          "bind": "config"
+        },
+        "select"
       ],
       "access": {
         "signedIn": true
