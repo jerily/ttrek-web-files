@@ -133,6 +133,15 @@ test callback {callback failure preserves the original and leaves a recoverable 
         [::ttrek::web::files::retry_callbacks $::suite::store] $::suite::notifications
 } -cleanup ::suite::cleanup -result {pending 1 0 2}
 
+test picker-visibility {named picker defaults to private and accepts an explicit public visibility} -body {
+    package require ttrek-web-widgets
+    set elements [::ttrek::web::widgets::catalog {ttrek-web-files@media}]
+    set plan [::ttrek::web::widgets::collect $elements files_media/picker {files_media/picker {visibility public} shared}]
+    lmap instance {files_media/picker shared} {
+        dict get [lindex [dict get $plan instances $instance] 1] visibility
+    }
+} -result {private public}
+
 test http {operation schemas, binary round trip, owner-only access, hosted picker, pagination and CSRF} -setup ::suite::setup -body {
     set bytes [::suite::image png]
     set response [::suite::upload photo%20one.png image/png $bytes]
@@ -144,15 +153,15 @@ test http {operation schemas, binary round trip, owner-only access, hosted picke
     set invalid [$::suite::router dispatch [dict replace $req path /wiki/files/read/bad]]
     set page [$::suite::router dispatch [dict replace $req path /wiki/files/]]
     set json [$::suite::router dispatch [dict replace $req path /wiki/files/items queryString accept=image%2F%2A]]
-    set picker [::ttrek::web::files::picker_html $::suite::mount {mode existing visibility private name thumbnail_id accept image/*} $req {}]
+    set picker [::ttrek::web::files::picker_html $::suite::mount {mode existing name thumbnail_id accept image/*} $req {}]
     set foreign [$::suite::router dispatch [dict replace $req method POST path /wiki/files/upload \
         headers [dict merge $::suite::headers {Origin https://external.invalid content-type application/octet-stream \
             x-file-name photo.png x-file-mime image/png x-csrf-token wrong}] body $bytes]]
     list [dict get $info filename] [expr {[binary decode base64 [dict get $content body]] eq $bytes}] \
         [dict get $private statusCode] [dict get $invalid statusCode] [string match {*photo one.png*} [dict get $page body]] \
         [llength [dict get [::tjson::json_to_simple [dict get $json body]] items]] \
-        [string match {*name="thumbnail_id"*} $picker] [dict get $foreign statusCode]
-} -cleanup ::suite::cleanup -result {{photo one.png} 1 404 400 1 1 1 403}
+        [string match {*name="thumbnail_id"*} $picker] [string match {*data-visibility="private"*} $picker] [dict get $foreign statusCode]
+} -cleanup ::suite::cleanup -result {{photo one.png} 1 404 400 1 1 1 1 403}
 
 test broker {safe alias sees only its member metadata from the selected library} -setup ::suite::setup -body {
     set store $::suite::store

@@ -36,7 +36,8 @@
             "default": "file_id"
           },
           "visibility": {
-            "type": "string"
+            "type": "string",
+            "default": "private"
           },
           "multiple": {
             "type": "string",
