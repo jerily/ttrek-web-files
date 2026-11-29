@@ -63,7 +63,7 @@ proc ::ttrek::web::files::attach_selected {mount request context id target} {
 proc ::ttrek::web::files::item_fields {mount row} {
     set id [dict get $row id]
     dict create id [list S $id] filename [list S [dict get $row filename]] mime [list S [dict get $row mime]] \
-        size [list N [dict get $row size]] url [list S [dict get $mount -prefix]/read/$id]
+        size [list N [dict get $row size]] url [list S [read_url [dict get $mount -prefix] $id]]
 }
 
 # Collect the picker configuration and first page of owned choices.
@@ -242,17 +242,15 @@ proc ::ttrek::web::files::member_files {mount operation owner args} {
     set store [dict get $mount -store]
     try {
         switch -- $operation {
-            resize_images - get_image_url {
-                lassign $args id value
-                if {$operation eq "resize_images" && ![dict exists $mount -resize-command]} {
+            get_image_url {return [read_url [dict get $mount -prefix] {*}$args]}
+            resize_images {
+                lassign $args id widths
+                if {![dict exists $mount -resize-command]} {
                     fail 403 "A protected writable member route is required to resize images."
                 }
                 set row [lookup $store $owner $id]
                 if {![resizable [dict get $row mime]]} {fail 422 "Choose a supported image."}
-                if {$operation eq "resize_images"} {
-                    return [{*}[dict get $mount -resize-command] $id $value]
-                }
-                return "[lindex [dict get [item_fields $mount $row] url] 1]/$value"
+                return [{*}[dict get $mount -resize-command] $id $widths]
             }
             get {set records [list [lookup $store $owner [lindex $args 0]]]}
             list {set records [list_owned $store $owner {*}$args]}

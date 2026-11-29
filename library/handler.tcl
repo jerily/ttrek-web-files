@@ -1,8 +1,15 @@
 namespace eval ::ttrek::web::files {}
 
+# Use the mounted browser path for originals and requested widths.
+proc ::ttrek::web::files::read_url {prefix id {width {}}} {
+    set url "$prefix/read/$id"
+    if {$width ne {}} {append url / $width}
+    return $url
+}
+
 # Validate safe command arguments and delegate only to a host-bound file instance.
 proc ::ttrek::web::files::safe_interp_files {prefix owner instances operation instance args} {
-    if {$owner eq {}} {return -code error -errorcode {TTREK DATA 403} "Sign in to access files."}
+    if {$owner eq {} && $operation ne "get_image_url"} {return -code error -errorcode {TTREK DATA 403} "Sign in to access files."}
     if {![dict exists $instances $instance]} {return -code error -errorcode {TTREK DATA 404} "Unknown file library."}
     if {$operation eq "put" && [llength $args] == 1} {
         set items [lindex $args 0]
@@ -46,7 +53,7 @@ proc ::ttrek::web::files::safe_interp_files {prefix owner instances operation in
 proc ::ttrek::web::files::safe_interp_files_sample {prefix writable operation owner args} {
     if {$operation eq "get_image_url"} {
         lassign $args id width
-        return "$prefix/read/$id/$width"
+        return [read_url $prefix $id $width]
     }
     if {$operation ni {put resize_images}} {return {}}
     if {!$writable} {return -code error -errorcode {TTREK DATA 403} "A writable member route is required."}
