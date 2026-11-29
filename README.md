@@ -52,3 +52,13 @@ Trusted hosts can extend a library with `-mime-validators [dict create text/plai
 An object adapter implements `put bucket key bytes mime`, `get bucket key`, and `delete bucket key`. An AWS-enabled adapter also implements `presign bucket key` for private attachment delivery. The standard adapter sends a single signed binary PUT using the pure Tcl S3 transport. It also works with mock-s3-app. The HTTP upload route accepts a raw octet stream with X-File-Name (percent-encoded), X-File-Mime, X-File-Visibility and X-CSRF-Token headers. Direct uploads that omit visibility stay private. Preserve binary request bodies or their base64 envelope when forwarding. Tests use real SQLite and an in-memory object adapter.
 
 Run `make test TCLSH=/path/to/tclsh9.1` with all runtime packages, tpersist-sqlite and a WebP-enabled tclgd installed. With a local mock-s3-app service, set `WEB_FILES_MOCK_S3=http://127.0.0.1:3015` to run the signed S3 integration test.
+
+### List the files attached to a record
+
+`files list-attachments instance target` returns the caller’s attached files ordered by ID. Each row has `id`, `filename`, `mime`, and `variants`. Each ready variant has its requested `width` and its `actual_width`. A standalone host may authorize a published target and its owner for the current route, allowing guests to list that record’s attachments. `files get instance fileId` also returns the owner-visible `visibility` and `callback_state` fields.
+
+```tcl
+foreach file [files list-attachments photos $recordId] {
+    set widths [lmap variant [dict get $file variants] {dict get $variant actual_width}]
+}
+```

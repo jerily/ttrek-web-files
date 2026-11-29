@@ -9,7 +9,7 @@ proc ::ttrek::web::files::read_url {prefix id {width {}}} {
 
 # Validate safe command arguments and delegate only to a host-bound file instance.
 proc ::ttrek::web::files::safe_interp_files {prefix owner instances operation instance args} {
-    if {$owner eq {} && $operation ne "get_image_url"} {return -code error -errorcode {TTREK DATA 403} "Sign in to access files."}
+    if {$owner eq {} && $operation ni {get_image_url list-attachments}} {return -code error -errorcode {TTREK DATA 403} "Sign in to access files."}
     if {![dict exists $instances $instance]} {return -code error -errorcode {TTREK DATA 404} "Unknown file library."}
     if {$operation eq "put" && [llength $args] == 1} {
         set items [lindex $args 0]
@@ -26,6 +26,9 @@ proc ::ttrek::web::files::safe_interp_files {prefix owner instances operation in
     }
     if {$operation eq "get" && [llength $args] == 1 && [regexp {^file_[A-Za-z0-9]{27}$} [lindex $args 0]]} {
         return [{*}[dict get $instances $instance] get $owner {*}$args]
+    }
+    if {$operation eq "list-attachments" && [llength $args] == 1 && [lindex $args 0] ne {} && [string length [lindex $args 0]] <= 512} {
+        return [{*}[dict get $instances $instance] $operation $owner {*}$args]
     }
     if {$operation in {attach detach} && [llength $args] == 2} {
         lassign $args id target
@@ -54,7 +57,7 @@ proc ::ttrek::web::files::safe_interp_files {prefix owner instances operation in
             return [{*}[dict get $instances $instance] list $owner $mime $before]
         }
     }
-    return -code error -errorcode {TTREK DATA 422} "Expected files list, get, put, attach, detach, resize_images or get_image_url with valid arguments."
+    return -code error -errorcode {TTREK DATA 422} "Expected files list, get, put, list-attachments, attach, detach, resize_images or get_image_url with valid arguments."
 }
 # Return representative upload results during a signed-in generator route check.
 proc ::ttrek::web::files::safe_interp_files_sample {prefix writable operation owner args} {
@@ -62,6 +65,7 @@ proc ::ttrek::web::files::safe_interp_files_sample {prefix writable operation ow
         lassign $args id width
         return [read_url $prefix $id $width]
     }
+    if {$operation eq "list-attachments" && $owner eq {}} {throw {TTREK DATA 403} "Sign in to list your attachments."}
     if {$operation ni {put attach detach resize_images}} {return {}}
     if {!$writable} {return -code error -errorcode {TTREK DATA 403} "A writable member route is required."}
     if {$operation eq "attach"} {return [lindex $args 0]}
@@ -80,4 +84,4 @@ proc ::ttrek::web::files::safe_interp_files_sample {prefix writable operation ow
     return $results
 }
 
-package provide ttrek-web-files::handler 1.0
+package provide ttrek-web-files::handler 1.1

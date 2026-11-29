@@ -191,3 +191,16 @@ proc ::ttrek::web::files::resize {store id widths} {
     }
     return [variants $store $id]
 }
+
+# Bind a committed upload to the file command used by its resize worker.
+proc ::ttrek::web::files::upload_binding {store id} {
+    set owner [dict get [record $store $id] owner]
+    return [list ::ttrek::web::files::safe_interp_files {} $owner [dict create upload [list ::ttrek::web::files::resize_upload $store $id]]]
+}
+
+proc ::ttrek::web::files::resize_upload {store expected operation owner args} {
+    lassign $args id widths
+    if {$operation ne "resize_images" || $id ne $expected} {throw {TTREK DATA 403} "Operation outside this upload."}
+    lookup $store $owner $id
+    resize $store $id $widths
+}

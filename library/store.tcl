@@ -351,11 +351,12 @@ proc ::ttrek::web::files::targets {store id} {
 }
 
 # List ready file metadata linked to one host-authorized target.
-proc ::ttrek::web::files::attachments {store target} {
+proc ::ttrek::web::files::attachments {store target {owner {}}} {
     set q [db_join [db_select [db_table web_files -as f] -expr {f.*}] [db_table web_file_attachments -as a] \
         -expr {f.scope=a.scope AND f.id=a.id}]
     set q [db_where $q [db_and [db_eq [db_col scope -table f] [db_value [dict get $store -scope]]] \
         [db_eq [db_col target -table a] [db_value $target]] [db_eq [db_col state -table f] [db_value ready]]]]
+    if {$owner ne {}} {set q [db_where $q [db_eq [db_col owner -table f] [db_value $owner]]]}
     rows $store [db_order_by $q -expr {f.id ASC}]
 }
 
