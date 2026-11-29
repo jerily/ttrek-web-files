@@ -1,6 +1,6 @@
 package require tcltest
 package require ttrek-web-files
-package require ttrek-web-user 2.0.0
+package require ttrek-web-user 2.0.1
 package require tpersist-sqlite
 package require tclgd
 namespace import ::tcltest::test
@@ -176,7 +176,25 @@ test broker {safe alias sees only its member metadata from the selected library}
         catch {interp eval $child {files list other}} m o
         list [llength $listed] [lsort [dict keys $one]] [dict get $o -errorcode]
     } finally {interp delete $child}
-} -cleanup ::suite::cleanup -result {1 {filename id mime size url} {TTREK DATA 404}}
+} -cleanup ::suite::cleanup -result {1 {callback_state filename id mime size url visibility} {TTREK DATA 404}}
+
+test attachment-list {the bound owner and published record limit attachment metadata} -setup ::suite::setup -body {
+    set store $::suite::store
+    foreach owner {alice bob} {
+        set row [::ttrek::web::files::accept $store $owner $owner.pdf application/pdf %PDF-1.7 public]
+        ::ttrek::web::files::attach $store $owner [dict get $row id] page
+    }
+    set mount [dict replace $::suite::mount -published-attachments {target page owner alice}]
+    set public [dict create photos [list ::ttrek::web::files::member_files $mount]]
+    set private [dict create photos [list ::ttrek::web::files::member_files $::suite::mount]]
+    set names {}
+    foreach {member libraries} [list {} $public bob $private] {
+        set rows [::ttrek::web::files::safe_interp_files {} $member $libraries list-attachments photos page]
+        lappend names [lmap row $rows {dict get $row filename}]
+    }
+    catch {::ttrek::web::files::safe_interp_files {} {} $public list-attachments photos other} message opts
+    list $names [dict get $opts -errorcode]
+} -cleanup ::suite::cleanup -result {{alice.pdf bob.pdf} {TTREK DATA 403}}
 
 test attachment-commands {safe attachment commands validate targets and preserve other links} -setup ::suite::setup -body {
     set row [::ttrek::web::files::accept $::suite::store alice spec.pdf application/pdf %PDF-1.7 public]

@@ -2,6 +2,11 @@
   "format": "ttrek-web-app/1",
   "package": "ttrek-web-files",
   "summary": "Mount a private file library and upload picker.",
+  "safeInterp": {
+    "command": "files",
+    "target": "::ttrek::web::files::safe_interp_files",
+    "binding": "instances"
+  },
   "mount": {
     "command": "::ttrek::web::files::mount",
     "prefix": {
@@ -9,10 +14,7 @@
       "default": "/files",
       "allowRoot": false
     },
-    "docs": "README.md",
-    "safeInterpCommand": "files",
-    "safeInterpTarget": "::ttrek::web::files::safe_interp_files",
-    "safeInterpBinding": "instances"
+    "docs": "README.md"
   },
   "widgets": {
     "namespace": "files",

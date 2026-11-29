@@ -26,7 +26,7 @@ proc ::ttrek::web::files::validators {} {
 
 # Install native library routes and retain the account mount and publication callback.
 proc ::ttrek::web::files::mount {router args} {
-    package require ttrek-web-user 2.0.0
+    package require ttrek-web-user 2.0.1
     set mount [::ttrek::web::core::options {-prefix /files -store {} -user {} -read-authorize {} -master-template {}} {*}$args]
     foreach key {-user -store} {if {[dict get $mount $key] eq {}} {error "$key is required"}}
     set prefix [::ttrek::web::core::normalize_prefix [dict get $mount -prefix] false]
@@ -252,6 +252,23 @@ proc ::ttrek::web::files::member_files {mount operation owner args} {
                 if {![resizable [dict get $row mime]]} {fail 422 "Choose a supported image."}
                 return [{*}[dict get $mount -resize-command] $id $widths]
             }
+            list-attachments {
+                set target [lindex $args 0]
+                if {[dict exists $mount -published-attachments] && $target eq [dict get $mount -published-attachments target]} {
+                    set owner [dict get $mount -published-attachments owner]
+                }
+                if {$owner eq {}} {fail 403 "Sign in to list your attachments."}
+                set result {}
+                foreach row [attachments $store $target $owner] {
+                    set id [dict get $row id]
+                    set sizes {}
+                    foreach variant [variants $store $id] {
+                        lappend sizes [dict create width [dict get $variant width] actual_width [dict get $variant actual_width]]
+                    }
+                    lappend result [dict create id $id filename [dict get $row filename] mime [dict get $row mime] variants $sizes]
+                }
+                return $result
+            }
             get {set records [list [lookup $store $owner [lindex $args 0]]]}
             list {set records [list_owned $store $owner {*}$args]}
             attach - detach - put {fail 403 "A writable member route is required."}
@@ -264,6 +281,10 @@ proc ::ttrek::web::files::member_files {mount operation owner args} {
     foreach row $records {
         set fields {}
         dict for {name typed} [item_fields $mount $row] {dict set fields $name [lindex $typed 1]}
+        if {$operation eq "get"} {
+            dict set fields visibility [dict get $row visibility]
+            dict set fields callback_state [dict get $row callback_state]
+        }
         lappend result $fields
     }
     if {$operation eq "get"} {return [lindex $result 0]}
@@ -310,4 +331,11 @@ proc ::ttrek::web::files::member_write {mount operation owner args} {
             ![::ttrek::web::adapters::after_request $notify]} {{*}$notify}
     }
     return $results
+}
+
+# Serve one file attached by the selected owner to an application-authorized target.
+proc ::ttrek::web::files::attached_response {store owner target id width} {
+    set file [lookup $store $owner $id]
+    if {$target ni [targets $store $id]} {fail 404 "File not found."}
+    delivery_response $store $file $width
 }
