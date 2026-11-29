@@ -1,8 +1,15 @@
 namespace eval ::ttrek::web::files {}
 
+# Use the mounted browser path for originals and requested widths.
+proc ::ttrek::web::files::read_url {prefix id {width {}}} {
+    set url "$prefix/read/$id"
+    if {$width ne {}} {append url / $width}
+    return $url
+}
+
 # Validate safe command arguments and delegate only to a host-bound file instance.
 proc ::ttrek::web::files::safe_interp_files {prefix owner instances operation instance args} {
-    if {$owner eq {}} {return -code error -errorcode {TTREK DATA 403} "Sign in to access files."}
+    if {$owner eq {} && $operation ne "get_image_url"} {return -code error -errorcode {TTREK DATA 403} "Sign in to access files."}
     if {![dict exists $instances $instance]} {return -code error -errorcode {TTREK DATA 404} "Unknown file library."}
     if {$operation eq "put" && [llength $args] == 1} {
         set items [lindex $args 0]
@@ -20,18 +27,37 @@ proc ::ttrek::web::files::safe_interp_files {prefix owner instances operation in
     if {$operation eq "get" && [llength $args] == 1 && [regexp {^file_[A-Za-z0-9]{27}$} [lindex $args 0]]} {
         return [{*}[dict get $instances $instance] get $owner {*}$args]
     }
+    if {$operation in {resize_images get_image_url} && [llength $args] == 2} {
+        lassign $args id value
+        set widths $value
+        if {$operation eq "get_image_url"} {set widths [list $value]}
+        if {![regexp {^file_[A-Za-z0-9]{27}$} $id] || [catch {llength $widths} count] || $count < 1 || $count > 8} {
+            return -code error -errorcode {TTREK DATA 422} "Expected a file ID and one to eight image widths."
+        }
+        foreach width $widths {
+            if {![regexp {^[1-9][0-9]{0,4}$} $width] || $width > 16384} {
+                return -code error -errorcode {TTREK DATA 422} "Expected an integer image width from 1 to 16384."
+            }
+        }
+        return [{*}[dict get $instances $instance] $operation $owner $id $value]
+    }
     if {$operation eq "list" && [llength $args] <= 2} {
         lassign $args mime before
         if {[string length $mime] <= 180 && ($before eq {} || [regexp {^file_[A-Za-z0-9]{27}$} $before])} {
             return [{*}[dict get $instances $instance] list $owner $mime $before]
         }
     }
-    return -code error -errorcode {TTREK DATA 422} "Expected files list, get or put with valid arguments."
+    return -code error -errorcode {TTREK DATA 422} "Expected files list, get, put, resize_images or get_image_url with valid arguments."
 }
 # Return representative upload results during a signed-in generator route check.
 proc ::ttrek::web::files::safe_interp_files_sample {prefix writable operation owner args} {
-    if {$operation ne "put"} {return {}}
+    if {$operation eq "get_image_url"} {
+        lassign $args id width
+        return [read_url $prefix $id $width]
+    }
+    if {$operation ni {put resize_images}} {return {}}
     if {!$writable} {return -code error -errorcode {TTREK DATA 403} "A writable member route is required."}
+    if {$operation eq "resize_images"} {return {}}
     set results {}
     set n 0
     foreach item [lindex $args 0] {

@@ -169,6 +169,19 @@ test broker {safe alias sees only its member metadata from the selected library}
     } finally {interp delete $child}
 } -cleanup ::suite::cleanup -result {1 {filename id mime size url} {TTREK DATA 404}}
 
+test image-command-arguments {sample and live bindings share the image width contract} -body {
+    set id file_[string repeat 0 27]
+    set sample [list ::ttrek::web::files::safe_interp_files_sample /wiki/files true]
+    set files [list ::ttrek::web::files::safe_interp_files {} alice [dict create photos $sample]]
+    set results [list [{*}$files resize_images photos $id {1 16384}] [{*}$files get_image_url photos $id 320]]
+    foreach {operation value} {get_image_url {1 2} resize_images {} resize_images {1 2 3 4 5 6 7 8 9}
+                               resize_images 16385 get_image_url 0 get_image_url ../320 get_image_url 0x10 resize_images 032} {
+        catch {{*}$files $operation photos $id $value} message options
+        lappend results [dict get $options -errorcode]
+    }
+    set results
+} -result [list {} /wiki/files/read/file_[string repeat 0 27]/320 {*}[lrepeat 8 {TTREK DATA 422}]]
+
 # Approve guest reads only while the expected target still references the file.
 proc ::suite::public_link {store file request context} {
     expr {"/published" in [::ttrek::web::files::targets $store [dict get $file id]]}
