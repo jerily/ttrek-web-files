@@ -17,7 +17,7 @@ Pass `-master-template $layout` to wrap the file library in a trusted host layou
 
 ## Browser and application APIs
 
-Configure `files/picker` with `visibility public` or `visibility private`. It accepts `mode` (upload, existing, both), `name`, and `accept` (comma-separated MIME types or image/*). Use `multiple true` for up to 16 distinct selections and `show_selected false` to hide the selected-file list. The native equivalent is `picker_html $mount $props $request $context`.
+`files/picker` defaults to `visibility private`. Set `visibility public` to select public files. It accepts `mode` (upload, existing, both), `name`, and `accept` (comma-separated MIME types or image/*). Use `multiple true` for up to 16 distinct selections and `show_selected false` to hide the selected-file list. The native equivalent is `picker_html $mount $props $request $context`.
 
 ```tcl
 widget collect {files/picker {visibility public multiple true accept image/* name photos} product_photos}

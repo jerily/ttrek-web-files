@@ -68,7 +68,7 @@ proc ::ttrek::web::files::item_fields {mount row} {
 
 # Collect the picker configuration and first page of owned choices.
 proc ::ttrek::web::files::picker_fields {mount properties request context} {
-    set p [::ttrek::web::core::options {mode both accept {} name file_id visibility {} multiple false show_selected true} {*}$properties]
+    set p [::ttrek::web::core::options {mode both accept {} name file_id visibility private multiple false show_selected true} {*}$properties]
     set visibility [file_visibility [dict get $p visibility]]
     foreach flag {multiple show_selected} {
         if {![string is boolean -strict [dict get $p $flag]]} {fail 400 "Invalid file picker $flag."}
