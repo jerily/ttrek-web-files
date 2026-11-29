@@ -28,3 +28,98 @@
 .files-picker output:not(:empty) { display: block; margin-top: .45rem; }
 .files-picker [hidden] { display: none; }
 .files-visibility { display: block; margin: 0 0 .5rem; color: #526259; }
+
+.files-image-picker {
+  --image-ink: #20392e;
+  --image-muted: #50675b;
+  --image-edge: #c8d5cd;
+  --image-tint: #f0f6f2;
+  --image-accent: #216546;
+  font: .95rem/1.45 system-ui, sans-serif;
+  color: var(--image-ink);
+}
+.files-image-picker [hidden] { display: none !important; }
+.files-image-dialog, .files-image-dialog * { box-sizing: border-box; }
+.files-image-dialog {
+  width: min(43rem, calc(100% - 2rem)); max-width: none; max-height: min(88vh, 50rem);
+  max-height: min(88dvh, 50rem); margin: auto; padding: 0; overflow: hidden;
+  border: 1px solid var(--image-edge); border-radius: 1rem;
+  box-shadow: 0 1.2rem 5rem #122b2040; color: var(--image-ink); background: #fff;
+}
+.files-image-dialog[open] { display: flex; flex-direction: column; }
+.files-image-dialog::backdrop { background: #12251ccc; }
+.files-image-picker button {
+  width: auto; margin: 0; padding: .52rem .95rem; min-height: 2.6rem; cursor: pointer;
+  border: 1px solid var(--image-edge); border-radius: .5rem; background: white; color: var(--image-ink);
+  font: inherit; font-weight: 550; line-height: 1.25;
+}
+.files-image-picker button:hover { background: var(--image-tint); }
+.files-image-picker button:disabled { opacity: .55; cursor: default; }
+.files-image-picker :focus-visible, .files-image-upload:focus-within {
+  outline: 3px solid var(--image-accent); outline-offset: 2px;
+}
+.files-image-picker [data-image-value-label] { margin-inline-start: .4rem; overflow-wrap: anywhere; }
+.files-image-dialog .files-image-header, .files-image-dialog .files-image-footer {
+  position: static; flex: none; margin: 0; padding: .8rem 1.2rem; background: #fff; color: inherit; text-align: start;
+}
+.files-image-dialog .files-image-header { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--image-edge); }
+.files-image-dialog h2, .files-image-dialog h3 { color: inherit; margin: 0; font-family: inherit; }
+.files-image-dialog h2 { font-size: 1.3rem; }
+.files-image-dialog .files-image-close { min-width: 2.6rem; padding: 0; font-size: 1.55rem; border-color: transparent; }
+.files-image-body { padding: 1.1rem 1.2rem; overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+.files-image-dialog .files-image-upload {
+  position: relative; display: flex; align-items: center; justify-content: center; gap: .7rem;
+  margin: 0; padding: 1rem; border: 1.5px dashed #8da698; border-radius: .65rem;
+  background: var(--image-tint); color: var(--image-ink); text-align: center;
+}
+.files-image-dialog .files-image-upload input {
+  position: absolute; inset: 0; margin: 0; padding: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer;
+}
+.files-image-upload strong { color: var(--image-accent); text-decoration: underline; text-underline-offset: .15em; }
+.files-image-dialog .files-image-upload[data-dragging] { border-color: var(--image-accent); background: #ddefe3; }
+.files-image-body section { margin: 1rem 0 0; padding: 0; }
+.files-image-body section:first-child { margin-top: 0; }
+.files-image-dialog h3 { font-size: .98rem; }
+.files-image-dialog .files-image-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(7.25rem, 100%), 1fr));
+  gap: .65rem; padding: 0; margin: .55rem 0 0; list-style: none;
+}
+.files-image-grid li { margin: 0; padding: 0; min-width: 0; }
+.files-image-grid button {
+  position: relative; display: block; width: 100%; height: 100%; overflow: hidden;
+  padding: 0; text-align: start; background: white;
+}
+.files-image-grid button[aria-pressed=true] { border-color: var(--image-accent); box-shadow: 0 0 0 2px var(--image-accent); }
+.files-image-grid button[aria-pressed=true]::after {
+  content: '✓'; position: absolute; top: .35rem; right: .35rem;
+  display: grid; place-items: center; width: 1.45rem; height: 1.45rem;
+  border-radius: 50%; color: #fff; background: var(--image-accent); box-shadow: 0 0 0 2px #fff;
+}
+.files-image-grid img {
+  display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: contain; background: #f0f2ef;
+}
+.files-image-grid span {
+  display: block; padding: .45rem .55rem; font-size: .82rem; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.files-image-dialog .files-image-footer { display: block; border-top: 1px solid var(--image-edge); }
+.files-image-details { display: flex; gap: .75rem; align-items: center; margin-bottom: .8rem; }
+.files-image-details > img { width: 4.5rem; height: 4.5rem; object-fit: contain; border-radius: .4rem; background: var(--image-tint); }
+.files-image-details > div { flex: 1; min-width: 0; }
+.files-image-details strong { display: block; font-size: .9rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.files-image-dialog .files-image-alt { display: grid; gap: .2rem; margin: .2rem 0 0; font-size: .88rem; font-weight: 600; }
+.files-image-dialog .files-image-alt input {
+  width: 100%; padding: .5rem .65rem; margin: 0; border: 1px solid var(--image-edge); border-radius: .4rem;
+  background: #fff; color: var(--image-ink); font: inherit; font-weight: normal;
+}
+.files-image-dialog [role=status], .files-image-dialog [data-image-empty] { color: var(--image-muted); margin: .6rem 0; font-size: .9rem; }
+.files-image-dialog [role=status]:empty { display: none; }
+.files-image-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: .45rem; }
+.files-image-actions [data-image-remove] { margin-inline-end: auto; color: #8f3934; }
+.files-image-picker .files-image-primary { color: #fff; background: var(--image-accent); border-color: var(--image-accent); }
+.files-image-picker .files-image-primary:enabled:hover { background: #194d36; }
+@media (max-width: 32rem) {
+  .files-image-dialog { width: calc(100% - 1rem); max-height: calc(100dvh - 1rem); }
+  .files-image-dialog .files-image-header, .files-image-dialog .files-image-footer, .files-image-body { padding: .75rem; }
+  .files-image-actions button { padding-inline: .7rem; }
+}

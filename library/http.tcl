@@ -60,38 +60,67 @@ proc ::ttrek::web::files::attach_selected {mount request context id target} {
 }
 
 # Return typed template fields for a client-visible file, without storage coordinates.
-proc ::ttrek::web::files::item_fields {mount row} {
+proc ::ttrek::web::files::item_fields {mount row {preview false}} {
     set id [dict get $row id]
-    dict create id [list S $id] filename [list S [dict get $row filename]] mime [list S [dict get $row mime]] \
-        size [list N [dict get $row size]] url [list S [read_url [dict get $mount -prefix] $id]]
+    set prefix [dict get $mount -prefix]
+    set item [dict create id [list S $id] filename [list S [dict get $row filename]] mime [list S [dict get $row mime]] \
+        size [list N [dict get $row size]] url [list S [read_url $prefix $id]]]
+    if {$preview && [resizable [dict get $row mime]]} {dict set item preview_url [list S "$prefix/preview/$id"]}
+    return $item
+}
+
+# Both pickers submit the same kind of file ID and use this library's write credentials.
+proc ::ttrek::web::files::picker_settings {mount name visibility request context} {
+    if {![regexp {^[A-Za-z][A-Za-z0-9_]{0,63}$} $name]} {fail 400 "Invalid file field name."}
+    dict create prefix [list S [dict get $mount -prefix]] name [list S $name] \
+        visibility [list S [file_visibility $visibility]] \
+        csrf [list S [::ttrek::web::user::csrf [dict get $mount -user] issue $request $context {}]]
 }
 
 # Collect the picker configuration and first page of owned choices.
 proc ::ttrek::web::files::picker_fields {mount properties request context} {
     set p [::ttrek::web::core::options {mode both accept {} name file_id visibility private multiple false show_selected true} {*}$properties]
-    set visibility [file_visibility [dict get $p visibility]]
     foreach flag {multiple show_selected} {
         if {![string is boolean -strict [dict get $p $flag]]} {fail 400 "Invalid file picker $flag."}
     }
     set mode [dict get $p mode]
     if {$mode ni {both upload existing}} {fail 400 "Invalid file picker mode."}
-    set name [dict get $p name]
-    if {![regexp {^[A-Za-z][A-Za-z0-9_]{0,63}$} $name]} {fail 400 "Invalid file field name."}
     set accept [dict get $p accept]
     set types [mime_filter [dict get $mount -store] $accept]
     set owner [current_owner $mount $request $context]
     if {$owner eq {}} {fail 403 "Sign in to select files."}
-    set prefix [dict get $mount -prefix]
-    set data [dict create prefix [list S $prefix] name [list S $name] filter [list S $accept] accept [list S [join $types ,]] \
-        upload [list BOOL [expr {$mode ne "existing"}]] existing [list BOOL [expr {$mode ne "upload"}]] \
-        csrf [list S [::ttrek::web::user::csrf [dict get $mount -user] issue $request $context {}]]]
-    dict set data visibility [list S $visibility]
+    set data [picker_settings $mount [dict get $p name] [dict get $p visibility] $request $context]
+    dict set data filter [list S $accept]
+    dict set data accept [list S [join $types ,]]
+    dict set data upload [list BOOL [expr {$mode ne "existing"}]]
+    dict set data existing [list BOOL [expr {$mode ne "upload"}]]
     foreach flag {multiple show_selected} {dict set data $flag [list BOOL [expr {!![dict get $p $flag]}]]}
     set rows {}
     if {$mode ne "upload"} {set rows [list_owned [dict get $mount -store] $owner $accept {} 51]}
     dict set data items [list L [lmap row [lrange $rows 0 49] {list M [item_fields $mount $row]}]]
     dict set data before [list S [expr {[llength $rows] > 50 ? [dict get [lindex $rows 49] id] : ""}]]
     return $data
+}
+
+# The image library is fetched on first open. Only inline raster types enabled on this store qualify.
+proc ::ttrek::web::files::image_picker_fields {mount properties request context} {
+    set p [::ttrek::web::core::options {name image_id visibility private editor false} {*}$properties]
+    if {[current_owner $mount $request $context] eq {}} {fail 403 "Sign in to select images."}
+    set editor [dict get $p editor]
+    if {![string is boolean -strict $editor]} {fail 400 "Invalid image picker editor setting."}
+    set data [picker_settings $mount [dict get $p name] [dict get $p visibility] $request $context]
+    set types [lmap mime [dict get $mount -store -allowed-types] {
+        if {![resizable $mime]} continue
+        set mime
+    }]
+    dict set data accept [list S [join $types ,]]
+    dict set data editor [list BOOL [expr {!!$editor}]]
+    return $data
+}
+
+proc ::ttrek::web::files::image_picker_html {mount props request context} {
+    set fields [image_picker_fields $mount $props $request $context]
+    ::jinja2::render [resource templates image_picker.jinja] [::tjson::typed_to_json [list M [dict create widget_data [list M $fields]]]]
 }
 
 # Render a picker within a native content editor without nesting HTML forms.
@@ -139,7 +168,7 @@ proc ::ttrek::web::files::response {status mime body {binary false}} {
 }
 
 # Serve originals and derivatives after verifying the owner or host publication policy.
-proc ::ttrek::web::files::read_response {mount request context params owner} {
+proc ::ttrek::web::files::read_response {mount request context params owner {preview false}} {
     set store [dict get $mount -store]
     set row [record $store [dict get $params id]]
     if {$owner ne [dict get $row owner]} {
@@ -149,6 +178,18 @@ proc ::ttrek::web::files::read_response {mount request context params owner} {
         } elseif {[dict get $row visibility] ne "public" || ![attached $store [dict get $row id]]} {
             fail 404 "File not found."
         }
+    }
+    if {$preview} {
+        set mime [dict get $row mime]
+        if {![resizable $mime]} {fail 404 "Image not found."}
+        set key [dict get $row object_key]
+        set q [where $store [db_select web_file_variants -columns object_key] id [dict get $row id] state ready]
+        set variant [lindex [rows $store [db_limit [db_order_by $q -expr {width ASC}] 1]] 0]
+        if {$variant ne {}} {
+            set key [dict get $variant object_key]
+            set mime image/webp
+        }
+        return [response 200 $mime [object $store get $key] true]
     }
     return [delivery_response $store $row [dict getdef $params width {}]]
 }
@@ -175,8 +216,8 @@ proc ::ttrek::web::files::handle {mount action request context params} {
     set query {}
     if {$action in {library items}} {set query [query $request]}
     set owner {}
-    if {$action ni {asset stylesheet}} {set owner [current_owner $mount $request $context]}
-    if {$owner eq {} && $action ni {asset stylesheet original variant}} {fail 401 "Sign in to access your files."}
+    if {$action ni {asset image_asset stylesheet}} {set owner [current_owner $mount $request $context]}
+    if {$owner eq {} && $action ni {asset image_asset stylesheet original variant}} {fail 401 "Sign in to access your files."}
     set form {}
     if {$action in {remove select}} {set form [::ttrek::web::core::form $request 2048]}
     validate $action $request $params $query $form
@@ -187,7 +228,8 @@ proc ::ttrek::web::files::handle {mount action request context params} {
     switch -- $action {
         stylesheet {return [response 200 text/css [resource assets picker.css]]}
         asset {return [response 200 text/javascript [resource assets picker.js]]}
-        original - variant {return [read_response $mount $request $context $params $owner]}
+        image_asset {return [response 200 text/javascript [resource assets image-picker.js]]}
+        original - variant - preview {return [read_response $mount $request $context $params $owner [expr {$action eq "preview"}]]}
         remove {
             remove $store $owner [dict get $params id]
             set result [response 303 text/plain {}]
@@ -196,7 +238,7 @@ proc ::ttrek::web::files::handle {mount action request context params} {
         }
         select {
             set row [select_owned $store $owner [dict get $params id] [dict get $form visibility]]
-            return [response 200 application/json [::tjson::typed_to_json [list M [item_fields $mount $row]]]]
+            return [response 200 application/json [::tjson::typed_to_json [list M [item_fields $mount $row true]]]]
         }
         upload {
             set name [::ttrek::web::core::decode [::ttrek::web::core::header $request x-file-name]]
@@ -208,14 +250,14 @@ proc ::ttrek::web::files::handle {mount action request context params} {
             }
             set visibility [::ttrek::web::core::header $request x-file-visibility]
             if {$visibility eq {}} {set visibility private}
-            set fields [item_fields $mount [accept $store $owner $name $mime $bytes $visibility]]
+            set fields [item_fields $mount [accept $store $owner $name $mime $bytes $visibility] true]
             return [response 201 application/json [::tjson::typed_to_json [list M $fields]]]
         }
         items - library {
             set rows [list_owned $store $owner [dict getdef $query accept {}] [dict getdef $query before {}] 51]
             set next [expr {[llength $rows] > 50 ? [dict get [lindex $rows 49] id] : ""}]
-            set fields [dict create items [list L [lmap row [lrange $rows 0 49] {list M [item_fields $mount $row]}]] \
-                before [list S $next]]
+            set items [lmap row [lrange $rows 0 49] {list M [item_fields $mount $row [expr {$action eq "items"}]]}]
+            set fields [dict create items [list L $items] before [list S $next]]
             if {$action eq "items"} {return [response 200 application/json [::tjson::typed_to_json [list M $fields]]]}
             set picker [picker_fields $mount {mode upload visibility private multiple true} $request $context]
             dict set fields widget_data [list M $picker]

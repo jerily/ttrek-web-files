@@ -23,6 +23,14 @@ Pass `-master-template $layout` to wrap the file library in a trusted host layou
 widget collect {files/picker {visibility public multiple true accept image/* name photos} product_photos}
 ```
 
+`files/image_picker` selects one image through a thumbnail gallery with uploads. It takes `name` (default `image_id`) and `visibility` (default `private`). The gallery loads from the member's library when opened and uses the smallest ready preview or the original. The stored form value is the resolved file ID. Change image reopens the selection, and Clear selection disables the form field again.
+
+```tcl
+widget collect {files/image_picker {name cover visibility public} cover_image}
+```
+
+Use `image_picker_html $mount {editor true visibility public} $request $context` to render the same overlay inside a native editor. Call `openImagePicker({items, excludeIds, currentUrl, alt, stage})` on its `[data-files-image-picker]` element. Pass existing attachment records with `id`, `url`, `filename`, and optional `preview_url`. Pass any attachments marked for removal in `excludeIds`. On confirmation, `stage(item)` can add a new image to the form's general picker with `stageFile(item)`. That picker exposes its pending records via `getSelectedFiles()`. The promise resolves to `{action: 'apply', item, alt}`, `{action: 'remove'}`, or `null` on cancellation. Uploading adds an image to the member's library. Inserting it stages its attachment for the host's usual save transaction.
+
 The picker submits a single ID by default, or comma-separated IDs in multiple mode. The input is disabled while empty and emits a bubbling change event. Save all selected IDs in the host’s transaction after checking edit permission and ownership. The library dialog also works with files uploaded under another visibility. Selecting one makes a separate reference to the same original bytes. Selection alone does not publish a file.
 
 Attachment URLs stay stable. Public originals and variants are served through the app. An attached private file on an AWS-enabled store redirects authorized readers to a five-minute presigned S3 GET. Keep the bucket private. Layouts embedding private S3 images must permit their S3 origin in `img-src`. A configured publication callback continues to govern non-owner reads for both visibility settings. With no callback, only attached public references allow non-owner reads.

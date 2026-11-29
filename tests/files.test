@@ -13,6 +13,7 @@ proc ::suite::storage {operation bucket key args} {
     switch -- $operation {
         put {dict set objects $bucket $key [lindex $args 0]; incr writes}
         get {return [dict get $objects $bucket $key]}
+        presign {return "https://storage.example/$bucket/$key"}
         delete {dict unset objects $bucket $key}
     }
 }
@@ -141,6 +142,56 @@ test picker-visibility {named picker defaults to private and accepts an explicit
         dict get [lindex [dict get $plan instances $instance] 1] visibility
     }
 } -result {private public}
+
+test image-picker {standalone and editor modes only offer supported inline types on the signed-in mount} -setup ::suite::setup -body {
+    package require ttrek-web-widgets
+    set elements [::ttrek::web::widgets::catalog {ttrek-web-files@photos}]
+    set plan [::ttrek::web::widgets::collect $elements {files_photos/image_picker {name cover} tile}]
+    set req [dict create method GET headers $::suite::headers]
+    set props [lindex [dict get $plan instances tile] 1]
+    set html [::ttrek::web::files::image_picker_html $::suite::mount $props $req {}]
+    set mount $::suite::mount
+    dict set mount -store -allowed-types {image/png image/svg+xml application/pdf}
+    set editor [::ttrek::web::files::image_picker_html $mount {editor true visibility public} $req {}]
+    dict set mount -store -allowed-types {application/pdf}
+    set documents [::ttrek::web::files::image_picker_html $mount {} $req {}]
+    catch {::ttrek::web::files::image_picker_html $mount {} [dict replace $req headers {}] {}} message options
+    set asset [$::suite::router dispatch [dict replace $req path /wiki/files/_assets/image-picker.js headers {}]]
+    list [string match {*name="cover"*} $html] [string match {*data-visibility="private"*} $html] \
+        [string match {*data-accept="image/png"*data-visibility="public"*} $editor] \
+        [regexp {data-image-open|data-image-value|<select} $editor] [string match {*data-image-alt*} $editor] \
+        [string match {*data-image-upload*} $documents] [dict get $options -errorcode] [dict get $asset statusCode]
+} -cleanup ::suite::cleanup -result {1 1 1 0 1 0 {WEB FILES 403} 200}
+
+test image-picker-page {library previews follow owner scope and existing read policy on a private S3 store} -setup ::suite::setup -body {
+    set store [dict replace $::suite::store -aws-enabled true]
+    ::ttrek::web::files::mount $::suite::router -prefix /media -store $store -user $::suite::auth
+    set png [::suite::image png]
+    set item [::ttrek::web::files::accept $store $::suite::owner cover.png image/png $png]
+    set id [dict get $item id]
+    ::ttrek::web::files::attach $store $::suite::owner $id /page
+    set pdf [::ttrek::web::files::accept $store $::suite::owner spec.pdf application/pdf %PDF-1.7]
+    set other [::ttrek::web::files::accept $store another private.png image/png $png]
+    set req [dict create method GET headers $::suite::headers]
+    set listing [dict replace $req path /media/items queryString accept=image%2Fpng]
+    set page [::tjson::json_to_simple [dict get [$::suite::router dispatch $listing] body]]
+    set next [::tjson::json_to_simple [dict get [$::suite::router dispatch \
+        [dict replace $listing queryString "accept=image%2Fpng&before=$id"]] body]]
+    set preview [dict get [lindex [dict get $page items] 0] preview_url]
+    set url [dict get [lindex [dict get $page items] 0] url]
+    set original [$::suite::router dispatch [dict replace $req path $preview]]
+    ::ttrek::web::files::resize $store $id {32 16}
+    set thumbnail [$::suite::router dispatch [dict replace $req path $preview]]
+    set denied [lmap request [list [dict replace $req path $preview headers {}] \
+        [dict replace $req path /media/preview/[dict get $other id]] [dict replace $req path /media/preview/[dict get $pdf id]]] {
+        dict get [$::suite::router dispatch $request] statusCode
+    }]
+    list [lmap entry [dict get $page items] {dict get $entry filename}] [dict get $next items] \
+        [dict get [$::suite::router dispatch [dict replace $req path $url]] statusCode] \
+        [expr {[binary decode base64 [dict get $original body]] eq $png}] \
+        [dict get $thumbnail headers content-type] [expr {[binary decode base64 [dict get $thumbnail body]] eq \
+            [dict get [::ttrek::web::files::content $store $id 16] bytes]}] $denied
+} -cleanup ::suite::cleanup -result {cover.png {} 302 1 image/webp 1 {401 404 404}}
 
 test http {operation schemas, binary round trip, owner-only access, hosted picker, pagination and CSRF} -setup ::suite::setup -body {
     set bytes [::suite::image png]

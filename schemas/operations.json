@@ -50,6 +50,9 @@
   "asset": {
     "operationId": "asset"
   },
+  "image_asset": {
+    "operationId": "image_asset"
+  },
   "upload": {
     "operationId": "upload",
     "parameters": [
@@ -226,5 +229,19 @@
         }
       }
     }
+  },
+  "preview": {
+    "operationId": "preview",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": true
+      }
+    ]
   }
 }

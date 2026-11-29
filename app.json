@@ -56,6 +56,28 @@
             "bind": "config"
           }
         ]
+      },
+      "image_picker": {
+        "template": "image_picker.jinja",
+        "access": {
+          "signedIn": true
+        },
+        "properties": {
+          "name": {
+            "type": "string",
+            "default": "image_id"
+          },
+          "visibility": {
+            "type": "string",
+            "default": "private"
+          }
+        },
+        "prepare": [
+          "::ttrek::web::files::image_picker_fields",
+          {
+            "bind": "config"
+          }
+        ]
       }
     }
   },
@@ -118,6 +140,21 @@
       ]
     },
     {
+      "id": "image.asset",
+      "summary": "Load the image picker overlay.",
+      "methods": [
+        "GET"
+      ],
+      "path": "/_assets/image-picker.js",
+      "handler": [
+        "::ttrek::web::files::dispatch",
+        {
+          "bind": "config"
+        },
+        "image_asset"
+      ]
+    },
+    {
       "id": "stylesheet",
       "summary": "Style the file picker.",
       "methods": [
@@ -163,6 +200,24 @@
           "bind": "config"
         },
         "items"
+      ],
+      "access": {
+        "signedIn": true
+      }
+    },
+    {
+      "id": "preview",
+      "summary": "Preview a readable image in the signed-in picker.",
+      "methods": [
+        "GET"
+      ],
+      "path": "/preview/:id",
+      "handler": [
+        "::ttrek::web::files::dispatch",
+        {
+          "bind": "config"
+        },
+        "preview"
       ],
       "access": {
         "signedIn": true

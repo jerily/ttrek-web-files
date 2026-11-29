@@ -1,7 +1,23 @@
-async function request(url, options) {
+export async function request(url, options) {
   const response = await fetch(url, {credentials: 'same-origin', ...options});
   if (!response.ok) throw new Error(await response.text() || 'Could not access your files.');
   return response.json();
+}
+
+export function selectFile(picker, id, signal) {
+  return request(picker.dataset.prefix + '/select/' + id, {
+    method: 'POST', signal,
+    body: new URLSearchParams({csrf: picker.dataset.csrf, visibility: picker.dataset.visibility})
+  });
+}
+
+export function uploadFile(picker, file, signal) {
+  if (!picker.dataset.accept.split(',').includes(file.type)) throw new Error('Unsupported file type.');
+  return request(picker.dataset.prefix + '/upload', {
+    method: 'POST', signal, body: file, headers: {'Content-Type': 'application/octet-stream',
+      'X-File-Name': encodeURIComponent(file.name), 'X-File-Mime': file.type,
+      'X-File-Visibility': picker.dataset.visibility, 'X-CSRF-Token': picker.dataset.csrf}
+  });
 }
 
 for (const picker of document.querySelectorAll('[data-files-picker]')) {
@@ -61,6 +77,12 @@ for (const picker of document.querySelectorAll('[data-files-picker]')) {
     sync();
   }
 
+  picker.getSelectedFiles = () => Array.from(selected.values());
+  picker.stageFile = item => {
+    if (uploading || choosing) throw new Error('Wait for the other file selection to finish.');
+    select(item);
+  };
+
   function addChoice(item) {
     if (!choices || Array.from(choices.querySelectorAll('[data-id]')).some(button => button.dataset.id === item.id)) return;
     const row = document.createElement('li');
@@ -85,9 +107,7 @@ for (const picker of document.querySelectorAll('[data-files-picker]')) {
       choosing = true;
       if (multiple && selected.delete(choice.dataset.id)) sync();
       else {
-        const item = await request(picker.dataset.prefix + '/select/' + choice.dataset.id, {
-          method: 'POST', body: new URLSearchParams({csrf: picker.dataset.csrf, visibility: picker.dataset.visibility})
-        });
+        const item = await selectFile(picker, choice.dataset.id);
         // A choice from a different visibility can resolve to another logical ID.
         choice.dataset.id = item.id;
         select(item);
@@ -124,13 +144,8 @@ for (const picker of document.querySelectorAll('[data-files-picker]')) {
     const errors = [];
     for (const file of files) {
       try {
-        if (!picker.dataset.accept.split(',').includes(file.type)) throw new Error('Unsupported file type.');
         status.textContent = 'Uploading ' + file.name + '…';
-        const item = await request(picker.dataset.prefix + '/upload', {
-          method: 'POST', body: file, headers: {'Content-Type': 'application/octet-stream',
-            'X-File-Name': encodeURIComponent(file.name), 'X-File-Mime': file.type,
-            'X-File-Visibility': picker.dataset.visibility, 'X-CSRF-Token': picker.dataset.csrf}
-        });
+        const item = await uploadFile(picker, file);
         addChoice(item);
         select(item);
       } catch (error) { errors.push(file.name + ' — ' + error.message); }
