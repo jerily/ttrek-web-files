@@ -33,6 +33,8 @@ A mounted safe handler command provides `files list instance ?mime? ?beforeId?` 
 
 On a writable member route, `files put instance $items` accepts one to sixteen dictionaries with `filename`, `mime` and binary `bytes`, up to 8 MiB in total. It returns one dictionary per input in order. Success has `ok 1` and the public metadata including `id`. Failure has `ok 0`, `status` and `error`. Bind the writable service with `[list ::ttrek::web::files::member_write $mount]`.
 
+On a writable standalone mount, call `files attach instance $fileId $target` after authorizing the target edit. Use `files detach instance $fileId $target` when removing that reference. The file must belong to the bound member. A public original and its ready variants are readable while any attachment remains.
+
 A protected save handler can call `files resize_images instance $fileId {320 640}` for an owned image. Bind the writable service with a request-scoped `-resize-command` in its mount dictionary. The command receives the file ID and list of requested widths and queues work after commit. Any handler, including a public GET, can use `files get_image_url instance $fileId 320` to build the mount-local read URL. That URL serves the WebP once ready and enforces the original’s read permissions.
 
 Set `-aws-enabled true` to use S3. When omitted or explicitly `false`, the package stores originals and variants under `<data-directory>/s3_files/<bucket>/` in every environment. The same backend serves uploads, reads, resizing and deletion.

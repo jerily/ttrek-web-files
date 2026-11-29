@@ -178,6 +178,28 @@ test broker {safe alias sees only its member metadata from the selected library}
     } finally {interp delete $child}
 } -cleanup ::suite::cleanup -result {1 {filename id mime size url} {TTREK DATA 404}}
 
+test attachment-commands {safe attachment commands validate targets and preserve other links} -setup ::suite::setup -body {
+    set row [::ttrek::web::files::accept $::suite::store alice spec.pdf application/pdf %PDF-1.7 public]
+    set id [dict get $row id]
+    set service [list ::ttrek::web::files::member_write $::suite::mount]
+    set files [list ::ttrek::web::files::safe_interp_files {} alice [dict create photos $service]]
+    set results {}
+    foreach target {a a b} {
+        lappend results [expr {[{*}$files attach photos $id $target] eq $id}]
+    }
+    {*}$files detach photos $id a
+    {*}$files detach photos $id a
+    lappend results [::ttrek::web::files::targets $::suite::store $id]
+    foreach arguments [list [list attach photos bad a] [list detach photos $id {}] \
+        [list attach photos $id [string repeat a 513]]] {
+        catch {{*}$files {*}$arguments} message options
+        lappend results [dict get $options -errorcode]
+    }
+    set mount [dict replace $::suite::mount -read-authorize ::suite::public_link]
+    catch {::ttrek::web::files::member_write $mount attach alice $id /published} message options
+    lappend results [dict get $options -errorcode]
+} -cleanup ::suite::cleanup -result {1 1 1 b {TTREK DATA 422} {TTREK DATA 422} {TTREK DATA 422} {TTREK DATA 403}}
+
 test image-command-arguments {sample and live bindings share the image width contract} -body {
     set id file_[string repeat 0 27]
     set sample [list ::ttrek::web::files::safe_interp_files_sample /wiki/files true]

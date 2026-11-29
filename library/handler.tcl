@@ -27,6 +27,13 @@ proc ::ttrek::web::files::safe_interp_files {prefix owner instances operation in
     if {$operation eq "get" && [llength $args] == 1 && [regexp {^file_[A-Za-z0-9]{27}$} [lindex $args 0]]} {
         return [{*}[dict get $instances $instance] get $owner {*}$args]
     }
+    if {$operation in {attach detach} && [llength $args] == 2} {
+        lassign $args id target
+        if {![regexp {^file_[A-Za-z0-9]{27}$} $id] || $target eq {} || [string length $target] > 512} {
+            return -code error -errorcode {TTREK DATA 422} "Expected a file ID and a target of 1 to 512 characters."
+        }
+        return [{*}[dict get $instances $instance] $operation $owner $id $target]
+    }
     if {$operation in {resize_images get_image_url} && [llength $args] == 2} {
         lassign $args id value
         set widths $value
@@ -47,7 +54,7 @@ proc ::ttrek::web::files::safe_interp_files {prefix owner instances operation in
             return [{*}[dict get $instances $instance] list $owner $mime $before]
         }
     }
-    return -code error -errorcode {TTREK DATA 422} "Expected files list, get, put, resize_images or get_image_url with valid arguments."
+    return -code error -errorcode {TTREK DATA 422} "Expected files list, get, put, attach, detach, resize_images or get_image_url with valid arguments."
 }
 # Return representative upload results during a signed-in generator route check.
 proc ::ttrek::web::files::safe_interp_files_sample {prefix writable operation owner args} {
@@ -55,9 +62,10 @@ proc ::ttrek::web::files::safe_interp_files_sample {prefix writable operation ow
         lassign $args id width
         return [read_url $prefix $id $width]
     }
-    if {$operation ni {put resize_images}} {return {}}
+    if {$operation ni {put attach detach resize_images}} {return {}}
     if {!$writable} {return -code error -errorcode {TTREK DATA 403} "A writable member route is required."}
-    if {$operation eq "resize_images"} {return {}}
+    if {$operation eq "attach"} {return [lindex $args 0]}
+    if {$operation ne "put"} {return {}}
     set results {}
     set n 0
     foreach item [lindex $args 0] {

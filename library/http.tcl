@@ -254,7 +254,7 @@ proc ::ttrek::web::files::member_files {mount operation owner args} {
             }
             get {set records [list [lookup $store $owner [lindex $args 0]]]}
             list {set records [list_owned $store $owner {*}$args]}
-            put {fail 403 "A writable member route is required."}
+            attach - detach - put {fail 403 "A writable member route is required."}
             default {fail 400 "Unknown file operation."}
         }
     } trap {WEB FILES} {message options} {
@@ -272,6 +272,18 @@ proc ::ttrek::web::files::member_files {mount operation owner args} {
 
 # Accept a batch for the bound member and return one public result per input.
 proc ::ttrek::web::files::member_write {mount operation owner args} {
+    if {$operation in {attach detach}} {
+        set store [dict get $mount -store]
+        lassign $args id target
+        try {
+            if {[dict get $mount -read-authorize] ne {}} {fail 403 "Use the content editor to change attachments."}
+            if {$operation eq "attach"} {return [attach $store $owner $id $target]}
+            lookup $store $owner $id
+            return [detach $store $id $target]
+        } trap {WEB FILES} {message options} {
+            return -code error -errorcode [list TTREK DATA [lindex [dict get $options -errorcode] 2]] $message
+        }
+    }
     if {$operation ne "put"} {tailcall member_files $mount $operation $owner {*}$args}
     set store [dict get $mount -store]
     set results {}
