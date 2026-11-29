@@ -242,6 +242,18 @@ proc ::ttrek::web::files::member_files {mount operation owner args} {
     set store [dict get $mount -store]
     try {
         switch -- $operation {
+            resize_images - get_image_url {
+                lassign $args id value
+                if {$operation eq "resize_images" && ![dict exists $mount -resize-command]} {
+                    fail 403 "A protected writable member route is required to resize images."
+                }
+                set row [lookup $store $owner $id]
+                if {![resizable [dict get $row mime]]} {fail 422 "Choose a supported image."}
+                if {$operation eq "resize_images"} {
+                    return [{*}[dict get $mount -resize-command] $id $value]
+                }
+                return "[lindex [dict get [item_fields $mount $row] url] 1]/$value"
+            }
             get {set records [list [lookup $store $owner [lindex $args 0]]]}
             list {set records [list_owned $store $owner {*}$args]}
             put {fail 403 "A writable member route is required."}
