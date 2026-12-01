@@ -1,4 +1,4 @@
-package require -exact ttrek-web-files::manifest 0.1.3
+package require -exact ttrek-web-files::manifest 0.1.4
 package require ttrek-web-files::handler 1.1
 package require tpersist
 package require thashlib
@@ -10,4 +10,4 @@ namespace eval ::ttrek::web::files {
     namespace import ::tpersist::db_*
 }
 foreach name {storage store image http} {source [file join $::ttrek::web::files::root library $name.tcl]}
-package provide ttrek-web-files 0.1.3
+package provide ttrek-web-files 0.1.4

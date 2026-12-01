@@ -1,6 +1,6 @@
 package require tcltest
 package require ttrek-web-files
-package require ttrek-web-user 2.0.1
+package require ttrek-web-user 2.0.3
 package require tpersist-sqlite
 package require tclgd
 namespace import ::tcltest::test

@@ -26,14 +26,14 @@ proc ::ttrek::web::files::validators {} {
 
 # Install native library routes and retain the account mount and publication callback.
 proc ::ttrek::web::files::mount {router args} {
-    package require ttrek-web-user 2.0.1
-    set mount [::ttrek::web::core::options {-prefix /files -store {} -user {} -read-authorize {} -master-template {}} {*}$args]
+    package require ttrek-web-user 2.0.3
+    set mount [::ttrek::web::core::options {-prefix /files -store {} -user {} -read-authorize {} -master-template {} -templates {} -layout-context {}} {*}$args]
     foreach key {-user -store} {if {[dict get $mount $key] eq {}} {error "$key is required"}}
     set prefix [::ttrek::web::core::normalize_prefix [dict get $mount -prefix] false]
     dict set mount -prefix $prefix
     set layout [dict get $mount -master-template]
     if {$layout eq {}} {set layout [resource templates page.jinja]}
-    set templates [dict create page.jinja $layout picker.jinja [resource templates picker.jinja]]
+    set templates [dict merge [dict get $mount -templates] [dict create page.jinja $layout picker.jinja [resource templates picker.jinja]]]
     dict set mount -templates $templates
     ::jinja2::validate [resource templates library.jinja] -templates $templates -path library.jinja
     validators
@@ -264,6 +264,7 @@ proc ::ttrek::web::files::handle {mount action request context params} {
             dict set fields prefix [list S [dict get $mount -prefix]]
             dict set fields title [list S {My files}]
             dict set fields signed_in {BOOL 1}
+            set fields [::ttrek::web::core::layout_fields $fields [dict getdef $mount -layout-context {}] $request $context]
             set body [::jinja2::render [resource templates library.jinja] [::tjson::typed_to_json [list M $fields]] -templates [dict get $mount -templates]]
             return [response 200 {text/html; charset=utf-8} $body]
         }
