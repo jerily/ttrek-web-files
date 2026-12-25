@@ -1,0 +1,11 @@
+{% extends "layout-page.jinja" %}
+{% block body %}{% include "widgets.jinja" %}
+<h1>{{ widget("files_ui:my_files") }}</h1>
+{{ widget("files:picker") }}
+<ul data-files-library>
+{% for item in items %}
+<li><a href="{{ item.url }}">{{ item.filename }}</a> {{ widget("files_ui:mime_size_bytes") | replace("%mime%", item.mime | e) | replace("%size%", item.size | e) }}
+<form method="post" action="{{ prefix }}/delete/{{ item.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{{ widget("files_ui:delete_filename") | replace("%filename%", item.filename | e) }}</button></form></li>
+{% endfor %}
+</ul>{% if before %}<a href="{{ prefix }}/?before={{ before }}">{{ widget("files_ui:older_files") }}</a>{% endif %}
+{% endblock %}

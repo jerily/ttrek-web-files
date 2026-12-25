@@ -1,0 +1,42 @@
+{
+  "format": "ttrek-package-migration/1",
+  "package": "ttrek-web-files",
+  "from": "0.2.2",
+  "to": "0.2.3",
+  "summary": "Remember the original paths of imported files so pages can link to them.",
+  "access": "Every file imported into a library linked to a blog or wiki can be opened by its readers, even when no page links to it. Standalone libraries and personal uploads keep their permissions.",
+  "operations": [
+    {
+      "op": "add_table",
+      "table": {
+        "name": "web_file_sources",
+        "columns": {
+          "scope": {
+            "type": "varchar",
+            "length": 128,
+            "not_null": true
+          },
+          "source_hash": {
+            "type": "varchar",
+            "length": 64,
+            "not_null": true
+          },
+          "source_path": {
+            "type": "text",
+            "not_null": true
+          },
+          "id": {
+            "type": "varchar",
+            "length": 32,
+            "not_null": true
+          }
+        },
+        "primary_key": [
+          "scope",
+          "source_hash"
+        ],
+        "indexes": []
+      }
+    }
+  ]
+}

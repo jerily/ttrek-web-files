@@ -1,0 +1,288 @@
+{
+  "library": {
+    "operationId": "library",
+    "parameters": [
+      {
+        "name": "before",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": false
+      },
+      {
+        "name": "accept",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "required": false
+      }
+    ]
+  },
+  "items": {
+    "operationId": "items",
+    "parameters": [
+      {
+        "name": "before",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": false
+      },
+      {
+        "name": "accept",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "required": false
+      },
+      {
+        "name": "group_name",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+        },
+        "required": false
+      }
+    ]
+  },
+  "asset": {
+    "operationId": "asset"
+  },
+  "image_asset": {
+    "operationId": "image_asset"
+  },
+  "upload": {
+    "operationId": "upload",
+    "parameters": [
+      {
+        "name": "content-type",
+        "in": "header",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "application/octet-stream"
+          ]
+        },
+        "required": true
+      },
+      {
+        "name": "x-file-name",
+        "in": "header",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3072
+        },
+        "required": true
+      },
+      {
+        "name": "x-file-mime",
+        "in": "header",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "required": true
+      },
+      {
+        "name": "x-csrf-token",
+        "in": "header",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "required": true
+      },
+      {
+        "name": "x-file-visibility",
+        "in": "header",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "public",
+            "private",
+            "group"
+          ]
+        },
+        "required": false
+      },
+      {
+        "name": "x-file-group",
+        "in": "header",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1536
+        },
+        "required": false
+      }
+    ]
+  },
+  "source": {
+    "operationId": "source",
+    "parameters": [
+      {"name": "source", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}
+    ]
+  },
+  "original": {
+    "operationId": "original",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": true
+      }
+    ]
+  },
+  "variant": {
+    "operationId": "variant",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": true
+      },
+      {
+        "name": "width",
+        "in": "path",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        },
+        "required": true
+      }
+    ]
+  },
+  "remove": {
+    "operationId": "remove",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": true
+      }
+    ],
+    "requestBody": {
+      "required": true,
+      "content": {
+        "application/x-www-form-urlencoded": {
+          "schema": {
+            "type": "object",
+            "required": [
+              "csrf"
+            ],
+            "properties": {
+              "csrf": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "group_name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "stylesheet": {
+    "operationId": "stylesheet"
+  },
+  "select": {
+    "operationId": "select",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": true
+      }
+    ],
+    "requestBody": {
+      "required": true,
+      "content": {
+        "application/x-www-form-urlencoded": {
+          "schema": {
+            "type": "object",
+            "required": [
+              "csrf",
+              "visibility"
+            ],
+            "properties": {
+              "csrf": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "visibility": {
+                "type": "string",
+                "enum": [
+                  "private",
+                  "public",
+                  "group"
+                ]
+              },
+              "group_name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "preview": {
+    "operationId": "preview",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "schema": {
+          "type": "string",
+          "pattern": "^file_[a-zA-Z0-9]{27}$"
+        },
+        "required": true
+      }
+    ]
+  }
+}

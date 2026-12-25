@@ -1,0 +1,1064 @@
+package require tcltest
+package require ttrek-web-files
+
+::tcltest::test migration-history {validate the package migration chain} -body {
+    set dir [file join [file dirname [file dirname [file normalize [info script]]]] sql migrations]
+    set result {}
+    foreach file [lsort [glob -directory $dir *.json]] {
+        set fd [open $file]
+        try {set step [::tjson::json_to_simple [read $fd]]} finally {close $fd}
+        if {[dict get $step package] ne "ttrek-web-files" ||
+            [file tail $file] ne "[dict get $step from]--[dict get $step to].json"} {error "Invalid migration"}
+        lappend result [dict get $step from] [dict get $step to] [llength [dict get $step operations]]
+    }
+    set result
+} -result {0.2.2 0.2.3 1 0.2.6 0.3.0 0}
+package require ttrek-web-user 3.0.4
+package require tpersist-sqlite
+package require tclgd
+namespace import ::tcltest::test
+namespace eval ::suite {}
+
+# Store exact bytes in a local adapter and count provider operations.
+proc ::suite::storage {operation bucket key args} {
+    variable objects
+    variable writes
+    switch -- $operation {
+        put {dict set objects $bucket $key [lindex $args 0]; incr writes}
+        get {return [dict get $objects $bucket $key]}
+        presign {return "https://storage.example/$bucket/$key"}
+        delete {dict unset objects $bucket $key}
+    }
+}
+
+# Fail the first delivery and capture later callback attempts.
+proc ::suite::notify {store file} {
+    incr ::suite::notifications
+    if {$::suite::notifications == 1} {error "queue unavailable"}
+}
+
+# Create a real SQLite file library and a signed-in account session.
+proc ::suite::setup {} {
+    variable db [::tpersist::db_connect -database :memory: -autobegin 0]
+    variable objects {}
+    variable writes 0
+    variable notifications 0
+    ::ttrek::web::files::initdb $db
+    variable store [::ttrek::web::files::create -scope site -connection $db -storage-id test-files -bucket test -key-prefix private \
+        -storage ::suite::storage -on-upload ::suite::notify]
+    set ::env(ENV) LOCAL
+    ::ttrek::web::user::initdb $db {db_dialect sqlite}
+    variable handles [list [::tink::register_keyset [::tink::aead::create_keyset AES256_GCM]] \
+        [::tink::register_keyset [::tink::mac::create_keyset HMAC_SHA256]]]
+    set account [::ttrek::web::user::create -connection $db -config [dict create \
+        secure_cookies false require_https_origin false allow_loopback_origin true allow_oauth_http true \
+        show_verification_codes true require_email_delivery false aws_email_enabled false db_dialect sqlite \
+        tenant files-test aead [lindex $handles 0] mac [lindex $handles 1] email_hash_salt files-test]]
+    variable auth [::ttrek::web::user::prepare_mount -store $account -config {origin http://localhost:8080}]
+    variable owner user_[::ksuid::generate_ksuid]
+    ::ttrek::web::user::insert $account web_user_users [dict create id $owner active 1 verified 1 \
+        email_key [::ttrek::web::user::email_key $account editor@example.com] \
+        email [::ttrek::web::user::seal $account editor@example.com [list email $owner]] \
+        password unused mfa_secret {} last_step -1 revision 0 created_at 1 last_seen_at [clock seconds]]
+    set token [::ttrek::web::user::new_session $account auth $owner]
+    set response [::ttrek::web::user::set_cookie $auth [::ttrek::web::core::response 200 ok] $token]
+    variable headers [dict create Host localhost:8080 Origin http://localhost:8080 \
+        Cookie [lindex [split [dict get $response headers Set-Cookie] {;}] 0]]
+    variable router [::tpathexp::router]
+    variable mount [dict get [::ttrek::web::files::mount $router [dict create prefix /wiki/files options [dict create -store $store -user $auth]]] service]
+    variable csrf [::ttrek::web::user::csrf $auth issue [dict create headers $headers] {} {}]
+}
+
+# Release test-owned native handles and the SQLite database.
+proc ::suite::cleanup {} {
+    $::suite::router destroy
+    ::tpersist::db_disconnect $::suite::db
+    foreach handle $::suite::handles {::tink::unregister_keyset $handle}
+}
+
+# Create a valid in-memory image using the patched public tclgd recipe.
+proc ::suite::image {format} {
+    set image [GD create_truecolor #auto 48 32]
+    try {
+        $image filled_rectangle 0 0 47 31 0x334455
+        switch -- $format {
+            png {return [$image png_data -1]}
+            jpeg {return [$image jpeg_data 85]}
+            gif {return [$image gif_data]}
+            webp {return [$image webp_data 85]}
+        }
+    } finally {rename $image {}}
+}
+
+# Send a binary request through the actual nested library and user mount.
+proc ::suite::upload {name mime bytes} {
+    set headers [dict merge $::suite::headers [dict create content-type application/octet-stream \
+        x-file-name $name x-file-mime $mime x-csrf-token $::suite::csrf]]
+    $::suite::router dispatch [dict create method POST path /wiki/files/upload headers $headers \
+        body [binary encode base64 -maxlen 0 $bytes] isBase64Encoded true] {}
+}
+
+test originals {byte-exact original and bounded idempotent asynchronous WebP generation} -setup ::suite::setup -body {
+    set all {}
+    foreach format {png jpeg gif webp} {
+        set bytes [::suite::image $format]
+        set file [::ttrek::web::files::accept $::suite::store alice square.$format image/$format $bytes]
+        set id [dict get $file id]
+        set v [::ttrek::web::files::resize $::suite::store $id {24 96}]
+        set orig [::ttrek::web::files::content $::suite::store $id]
+        set thumb [::ttrek::web::files::content $::suite::store $id 24]
+        set im [GD create_from_webp_data #auto [dict get $thumb bytes]]
+        set writes $::suite::writes
+        ::ttrek::web::files::resize $::suite::store $id {96 24}
+        lappend all [list [expr {$bytes eq [dict get $orig bytes]}] [$im width] [$im height] \
+            [dict get [lindex $v 1] actual_width] [expr {$writes == $::suite::writes}] \
+            [string match private/originals/site/* [dict get $file object_key]] \
+            [string match private/variants/site/* [dict get [lindex $v 0] object_key]]]
+        rename $im {}
+    }
+    set all
+} -cleanup ::suite::cleanup -result [lrepeat 4 {1 24 16 48 1 1 1}]
+
+test isolation {owner, mount, publication references and rollback} -setup ::suite::setup -body {
+    set store $::suite::store
+    set id [dict get [::ttrek::web::files::accept $store alice spec.pdf application/pdf %PDF-1.7] id]
+    set alternate [dict replace $store -scope second]
+    set errors {}
+    foreach command [list [list lookup $store bob $id] [list lookup $alternate alice $id] \
+        [list attach $store bob $id /private]] {
+        catch [list ::ttrek::web::files::[lindex $command 0] {*}[lrange $command 1 end]] m opt
+        lappend errors [dict get $opt -errorcode]
+    }
+    catch {::tpersist::db_transaction $::suite::db {::ttrek::web::files::attach $store alice $id /rollback; error rollback}}
+    foreach ignored {1 2} {::ttrek::web::files::attach $store alice $id /live}
+    set owned [::ttrek::web::files::attachments $store /live]
+    catch {::ttrek::web::files::remove $store alice $id} m opt
+    set result [list $errors [llength $owned] [::ttrek::web::files::targets $store $id] [dict get $opt -errorcode]]
+    ::ttrek::web::files::detach $store $id /live
+    ::ttrek::web::files::remove $store alice $id
+    lappend result [llength [::ttrek::web::files::list_owned $store alice]]
+} -cleanup ::suite::cleanup -result {{{WEB FILES 404} {WEB FILES 404} {WEB FILES 404}} 1 /live {WEB FILES 409} 0}
+
+test callback {callback failure preserves the original and leaves a recoverable notification} -setup ::suite::setup -body {
+    set row [::ttrek::web::files::accept $::suite::store alice spec.pdf application/pdf %PDF-1.7]
+    set update [::tpersist::db_values [::tpersist::db_update web_files] {callback_at 0}]
+    ::tpersist::db_execute $::suite::db [::ttrek::web::files::where $::suite::store $update id [dict get $row id]]
+    list [dict get $row callback_state] [::ttrek::web::files::retry_callbacks $::suite::store] \
+        [::ttrek::web::files::retry_callbacks $::suite::store] $::suite::notifications
+} -cleanup ::suite::cleanup -result {pending 1 0 2}
+
+test picker-visibility {named picker defaults to private and accepts an explicit public visibility} -body {
+    package require ttrek-web-widgets
+    set elements [::ttrek::web::widgets::catalog {ttrek-web-files@media}]
+    set plan [::ttrek::web::widgets::collect $elements files_media/picker {files_media/picker {visibility public} shared}]
+    lmap instance {files_media/picker shared} {
+        dict get [lindex [dict get $plan instances $instance] 1] visibility
+    }
+} -result {private public}
+
+test image-picker {standalone and editor modes only offer supported inline types on the signed-in mount} -setup ::suite::setup -body {
+    package require ttrek-web-widgets
+    set elements [::ttrek::web::widgets::catalog {ttrek-web-files@photos}]
+    set plan [::ttrek::web::widgets::collect $elements {files_photos/image_picker {name cover} tile}]
+    set req [dict create method GET headers $::suite::headers]
+    set props [lindex [dict get $plan instances tile] 1]
+    set html [::ttrek::web::files::image_picker_html $::suite::mount $props $req {}]
+    set mount $::suite::mount
+    dict set mount -store -allowed-types {image/png image/svg+xml application/pdf}
+    set editor [::ttrek::web::files::image_picker_html $mount {editor true visibility public} $req {}]
+    dict set mount -store -allowed-types {application/pdf}
+    set documents [::ttrek::web::files::image_picker_html $mount {} $req {}]
+    catch {::ttrek::web::files::image_picker_html $mount {} [dict replace $req headers {}] {}} message options
+    set asset [$::suite::router dispatch [dict replace $req path /wiki/files/_assets/image-picker.js headers {}]]
+    list [string match {*name="cover"*} $html] [string match {*data-visibility="private"*} $html] \
+        [string match {*data-accept="image/png"*data-visibility="public"*} $editor] \
+        [regexp {data-image-open|data-image-value|<select} $editor] [string match {*data-image-alt*} $editor] \
+        [string match {*data-image-upload*} $documents] [dict get $options -errorcode] [dict get $asset statusCode]
+} -cleanup ::suite::cleanup -result {1 1 1 0 1 0 {WEB FILES 403} 200}
+
+test image-picker-page {library previews follow owner scope and existing read policy on a private S3 store} -setup ::suite::setup -body {
+    set store [dict replace $::suite::store -aws-enabled true]
+    ::ttrek::web::files::mount $::suite::router [dict create prefix /media options [dict create -store $store -user $::suite::auth]]
+    set png [::suite::image png]
+    set item [::ttrek::web::files::accept $store $::suite::owner cover.png image/png $png]
+    set id [dict get $item id]
+    ::ttrek::web::files::attach $store $::suite::owner $id /page
+    set pdf [::ttrek::web::files::accept $store $::suite::owner spec.pdf application/pdf %PDF-1.7]
+    set other [::ttrek::web::files::accept $store another private.png image/png $png]
+    set req [dict create method GET headers $::suite::headers]
+    set listing [dict replace $req path /media/items queryString accept=image%2Fpng]
+    set page [::tjson::json_to_simple [dict get [$::suite::router dispatch $listing] body]]
+    set next [::tjson::json_to_simple [dict get [$::suite::router dispatch \
+        [dict replace $listing queryString "accept=image%2Fpng&before=$id"]] body]]
+    set preview [dict get [lindex [dict get $page items] 0] preview_url]
+    set url [dict get [lindex [dict get $page items] 0] url]
+    set original [$::suite::router dispatch [dict replace $req path $preview]]
+    ::ttrek::web::files::resize $store $id {32 16}
+    set thumbnail [$::suite::router dispatch [dict replace $req path $preview]]
+    set denied [lmap request [list [dict replace $req path $preview headers {}] \
+        [dict replace $req path /media/preview/[dict get $other id]] [dict replace $req path /media/preview/[dict get $pdf id]]] {
+        dict get [$::suite::router dispatch $request] statusCode
+    }]
+    list [lmap entry [dict get $page items] {dict get $entry filename}] [dict get $next items] \
+        [dict get [$::suite::router dispatch [dict replace $req path $url]] statusCode] \
+        [expr {[binary decode base64 [dict get $original body]] eq $png}] \
+        [dict get $thumbnail headers content-type] [expr {[binary decode base64 [dict get $thumbnail body]] eq \
+            [dict get [::ttrek::web::files::content $store $id 16] bytes]}] $denied
+} -cleanup ::suite::cleanup -result {cover.png {} 302 1 image/webp 1 {401 404 404}}
+
+test http {operation schemas, binary round trip, owner-only access, hosted picker, pagination and CSRF} -setup ::suite::setup -body {
+    set bytes [::suite::image png]
+    set response [::suite::upload photo%20one.png image/png $bytes]
+    if {[dict get $response statusCode] != 201} {error $response}
+    set info [::tjson::json_to_simple [dict get $response body]]
+    set req [dict create method GET path [dict get $info url] headers $::suite::headers]
+    set content [$::suite::router dispatch $req]
+    set private [$::suite::router dispatch [dict replace $req headers {}]]
+    set invalid [$::suite::router dispatch [dict replace $req path /wiki/files/read/bad]]
+    set page [$::suite::router dispatch [dict replace $req path /wiki/files/]]
+    set json [$::suite::router dispatch [dict replace $req path /wiki/files/items queryString accept=image%2F%2A]]
+    set picker [::ttrek::web::files::picker_html $::suite::mount {mode existing name thumbnail_id accept image/*} $req {}]
+    set foreign [$::suite::router dispatch [dict replace $req method POST path /wiki/files/upload \
+        headers [dict merge $::suite::headers {Origin https://external.invalid content-type application/octet-stream \
+            x-file-name photo.png x-file-mime image/png x-csrf-token wrong}] body $bytes]]
+    list [dict get $info filename] [expr {[binary decode base64 [dict get $content body]] eq $bytes}] \
+        [dict get $private statusCode] [dict get $invalid statusCode] [string match {*photo one.png*} [dict get $page body]] \
+        [llength [dict get [::tjson::json_to_simple [dict get $json body]] items]] \
+        [string match {*name="thumbnail_id"*} $picker] [string match {*data-visibility="private"*} $picker] [dict get $foreign statusCode]
+} -cleanup ::suite::cleanup -result {{photo one.png} 1 404 400 1 1 1 1 403}
+
+test broker {safe alias sees only its member metadata from the selected library} -setup ::suite::setup -body {
+    set store $::suite::store
+    set file [::ttrek::web::files::accept $store alice spec.pdf application/pdf %PDF-1.7]
+    ::ttrek::web::files::accept $store bob private.pdf application/pdf %PDF-1.7
+    set instances [dict create wiki [list ::ttrek::web::files::member_files $::suite::mount]]
+    set child [interp create -safe]
+    try {
+        interp alias $child files {} ::ttrek::web::files::safe_interp_files /wiki/files alice $instances
+        set listed [interp eval $child {files list wiki application/pdf}]
+        set one [interp eval $child [list files get wiki [dict get $file id]]]
+        catch {interp eval $child {files list other}} m o
+        list [llength $listed] [lsort [dict keys $one]] [dict get $o -errorcode]
+    } finally {interp delete $child}
+} -cleanup ::suite::cleanup -result {1 {callback_state filename id mime owned size url visibility} {TTREK DATA 404}}
+
+test attachment-list {the bound owner and published record limit attachment metadata} -setup ::suite::setup -body {
+    set store $::suite::store
+    foreach owner {alice bob} {
+        set row [::ttrek::web::files::accept $store $owner $owner.pdf application/pdf %PDF-1.7 public]
+        ::ttrek::web::files::attach $store $owner [dict get $row id] page
+    }
+    set mount [dict replace $::suite::mount -published-attachments {target page owner alice}]
+    set public [dict create photos [list ::ttrek::web::files::member_files $mount]]
+    set private [dict create photos [list ::ttrek::web::files::member_files $::suite::mount]]
+    set names {}
+    foreach {member libraries} [list {} $public bob $private] {
+        set rows [::ttrek::web::files::safe_interp_files {} $member $libraries list-attachments photos page]
+        lappend names [lmap row $rows {dict get $row filename}]
+    }
+    catch {::ttrek::web::files::safe_interp_files {} {} $public list-attachments photos other} message opts
+    list $names [dict get $opts -errorcode]
+} -cleanup ::suite::cleanup -result {{alice.pdf bob.pdf} {TTREK DATA 403}}
+
+test attachment-commands {safe attachment commands validate targets and preserve other links} -setup ::suite::setup -body {
+    set row [::ttrek::web::files::accept $::suite::store alice spec.pdf application/pdf %PDF-1.7 public]
+    set id [dict get $row id]
+    set service [list ::ttrek::web::files::member_write $::suite::mount]
+    set files [list ::ttrek::web::files::safe_interp_files {} alice [dict create photos $service]]
+    set results {}
+    foreach target {a a b} {
+        lappend results [expr {[{*}$files attach photos $id $target] eq $id}]
+    }
+    {*}$files detach photos $id a
+    {*}$files detach photos $id a
+    lappend results [::ttrek::web::files::targets $::suite::store $id]
+    foreach arguments [list [list attach photos bad a] [list detach photos $id {}] \
+        [list attach photos $id [string repeat a 513]]] {
+        catch {{*}$files {*}$arguments} message options
+        lappend results [dict get $options -errorcode]
+    }
+    set mount [dict replace $::suite::mount -read-authorize ::suite::public_link]
+    catch {::ttrek::web::files::member_write $mount attach alice $id /published} message options
+    lappend results [dict get $options -errorcode]
+} -cleanup ::suite::cleanup -result {1 1 1 b {TTREK DATA 422} {TTREK DATA 422} {TTREK DATA 422} {TTREK DATA 403}}
+
+test image-command-arguments {sample and live bindings share the image width contract} -body {
+    set id file_[string repeat 0 27]
+    set sample [list ::ttrek::web::files::safe_interp_files_sample /wiki/files true]
+    set files [list ::ttrek::web::files::safe_interp_files {} alice [dict create photos $sample]]
+    set results [list [{*}$files resize_images photos $id {1 16384}] [{*}$files get_image_url photos $id 320]]
+    foreach {operation value} {get_image_url {1 2} resize_images {} resize_images {1 2 3 4 5 6 7 8 9}
+                               resize_images 16385 get_image_url 0 get_image_url ../320 get_image_url 0x10 resize_images 032} {
+        catch {{*}$files $operation photos $id $value} message options
+        lappend results [dict get $options -errorcode]
+    }
+    set results
+} -result [list {} /wiki/files/read/file_[string repeat 0 27]/320 {*}[lrepeat 8 {TTREK DATA 422}]]
+
+# Approve guest reads only while the expected target still references the file.
+proc ::suite::public_link {store file request context} {
+    expr {"/published" in [::ttrek::web::files::targets $store [dict get $file id]]}
+}
+
+test published {read authorization checks a live attachment for another visitor on every request} -setup ::suite::setup -body {
+    set store $::suite::store
+    set row [::ttrek::web::files::accept $store $::suite::owner spec.pdf application/pdf %PDF-1.7]
+    set id [dict get $row id]
+    set mount [dict get [::ttrek::web::files::mount $::suite::router [dict create prefix /press/files options [dict create -store $store -user $::suite::auth \
+        -read-authorize [list ::suite::public_link $store]]]] service]
+    set request [dict create method GET path /press/files/read/$id headers {}]
+    set service [list ::ttrek::web::files::request_files $mount $request {} false]
+    set check [list ::ttrek::web::files::safe_interp_files {} {} [dict create press $service] has_permission press read $id]
+    set before [$::suite::router dispatch $request]
+    set allowed [list [{*}$check]]
+    ::ttrek::web::files::attach $store $::suite::owner $id /published
+    set live [$::suite::router dispatch $request]
+    lappend allowed [{*}$check]
+    ::ttrek::web::files::detach $store $id /published
+    set removed [$::suite::router dispatch $request]
+    lappend allowed [{*}$check]
+    list $allowed [dict get $before statusCode] [dict get $live statusCode] [dict get $live headers content-disposition] [dict get $removed statusCode]
+} -cleanup ::suite::cleanup -result {{0 1 0} 404 200 attachment 404}
+
+test bad-image {reject untrusted MIME and oversized canvas size before storage or native decode} -setup ::suite::setup -body {
+    set errors {}
+    foreach bytes [list %PDF-1.7 [binary decode hex 89504e470d0a1a0a0000000d49484452ffffffff00000020]] {
+        catch {::ttrek::web::files::accept $::suite::store alice image.png image/png $bytes} m o
+        lappend errors [dict get $o -errorcode]
+    }
+    list $errors $::suite::writes
+} -cleanup ::suite::cleanup -result {{{WEB FILES 415} {WEB FILES 413}} 0}
+
+# Inject one transient provider failure while retaining durable object writes.
+proc ::suite::failed_write {operation bucket key args} {
+    ::suite::storage $operation $bucket $key {*}$args
+    if {$operation eq "put"} {error "connection closed before acknowledgement"}
+}
+
+test interrupted {maintenance deletes abandoned staging records and partial object writes} -setup ::suite::setup -body {
+    set store [dict replace $::suite::store -storage ::suite::failed_write]
+    catch {::ttrek::web::files::accept $store alice patient.pdf application/pdf %PDF-1.7}
+    list [llength [::ttrek::web::files::list_owned $store alice]] \
+        [::ttrek::web::files::recover $::suite::store 10 0] [dict size [dict get $::suite::objects test]] \
+        [::ttrek::web::files::recover $::suite::store 10 0]
+} -cleanup ::suite::cleanup -result {0 1 0 1}
+
+::tcltest::testConstraint mockS3 [info exists ::env(WEB_FILES_MOCK_S3)]
+test aws-adapter {signed PUT and GET preserve real binary uploads through the local S3 service} -constraints mockS3 -setup ::suite::setup -body {
+    package require pure-tcl-aws-s3
+    set client [::aws::s3::create [dict create region us-east-1 endpoint $::env(WEB_FILES_MOCK_S3) \
+        aws_access_key_id mock aws_secret_access_key mock]]
+    try {
+        set bucket files-[string tolower [::ksuid::generate_ksuid]]
+        $client create_bucket $bucket
+        set store [dict replace $::suite::store -storage [list ::ttrek::web::files::s3 $client] -bucket $bucket]
+        set bytes [::suite::image png]
+        set file [::ttrek::web::files::accept $store alice tree.png image/png $bytes]
+        set id [dict get $file id]
+        set variants [::ttrek::web::files::resize $store $id {24}]
+        set ok [expr {[dict get [::ttrek::web::files::content $store $id] bytes] eq $bytes}]
+        set thumb [dict get [::ttrek::web::files::content $store $id 24] bytes]
+        set gd [GD create_from_webp_data #auto $thumb]
+        try {set dimensions [list [$gd width] [$gd height]]} finally {rename $gd {}}
+        ::ttrek::web::files::attach $store alice $id asset
+        set cloud [dict replace $store -aws-enabled true]
+        set delivery [::ttrek::web::files::delivery_response $cloud $file]
+        if {![string match {*X-Amz-Expires=300*} [dict get $delivery headers location]]} {error "Unexpected URL lifetime"}
+        set download [::trequests::request GET [dict get $delivery headers location]]
+        try {set signed [expr {[$download status_code] == 200 && [$download content] eq $bytes}]} finally {$download destroy}
+        ::ttrek::web::files::detach $store $id asset
+        ::ttrek::web::files::remove $store alice $id
+        list $ok $dimensions $signed [$client ls $bucket]
+    } finally {$client destroy}
+} -cleanup ::suite::cleanup -result {1 {24 16} 1 {}}
+
+# Model a delayed S3 PUT accepted after another request completed the first round of deletion.
+proc ::suite::late_variant {operation bucket key args} {
+    if {$operation eq "put" && [string match {*/variants/*} $key]} {
+        ::ttrek::web::files::remove $::suite::store alice $::suite::deletingFile
+        ::suite::storage $operation $bucket $key {*}$args
+        error "worker stopped after sending PUT"
+    }
+    ::suite::storage $operation $bucket $key {*}$args
+}
+
+test delete-in-flight {late variant writes from an interrupted worker are cleaned without resurrecting the file} -setup ::suite::setup -body {
+    set store [dict replace $::suite::store -storage ::suite::late_variant]
+    set row [::ttrek::web::files::accept $store alice image.png image/png [::suite::image png]]
+    set ::suite::deletingFile [dict get $row id]
+    set interrupted [catch {::ttrek::web::files::resize $store $::suite::deletingFile {24}}]
+    set invisible [catch {::ttrek::web::files::content $store $::suite::deletingFile 24} m o]
+    set delayed [llength [dict keys [dict get $::suite::objects test] private/variants/*]]
+    set grace [::ttrek::web::files::recover $store 5]
+    set swept [::ttrek::web::files::recover $store 5 0]
+    list $interrupted $invisible [dict get $o -errorcode] $delayed $grace $swept [dict size [dict get $::suite::objects test]]
+} -cleanup ::suite::cleanup -result {1 1 {WEB FILES 404} 1 0 1 0}
+
+# Accept UTF-8 text only when its roundtrip preserves every submitted byte.
+proc ::suite::valid_text {bytes} {
+    expr {![catch {encoding convertfrom -profile strict utf-8 $bytes} text] && [encoding convertto utf-8 $text] eq $bytes}
+}
+
+test custom-mime {extra types require trusted validation, stay scoped, download as documents and skip GD} -setup ::suite::setup -body {
+    set store [::ttrek::web::files::create -scope documents -storage-id test-files -bucket test -connection $::suite::db \
+        -storage ::suite::storage -mime-validators {text/plain ::suite::valid_text image/svg+xml ::suite::valid_text} \
+        -allowed-types {text/plain image/svg+xml}]
+    set mount [dict get [::ttrek::web::files::mount $::suite::router [dict create prefix /documents options [dict create -store $store -user $::suite::auth]]] service]
+    set row [::ttrek::web::files::accept $store $::suite::owner art.svg image/svg+xml {<svg/>}]
+    ::ttrek::web::files::accept $store $::suite::owner note.txt text/plain hello
+    set id [dict get $row id]
+    set read [$::suite::router dispatch [dict create method GET path /documents/read/$id headers $::suite::headers]]
+    set errors {}
+    foreach {kind bytes} [list text/plain [binary decode hex ffff] application/pdf %PDF-1.7] {
+        catch {::ttrek::web::files::accept $store $::suite::owner invalid $kind $bytes} m o
+        lappend errors [dict get $o -errorcode]
+    }
+    set listed [::ttrek::web::files::list_owned $store $::suite::owner text/plain]
+    list $errors [dict get [lindex $listed 0] filename] [dict get $read headers content-disposition] \
+        [dict get $read headers content-security-policy] [::ttrek::web::files::resize $store $id {24}]
+} -cleanup ::suite::cleanup -result {{{WEB FILES 415} {WEB FILES 415}} note.txt attachment sandbox {}}
+
+proc ::suite::text_store {} {
+    ::ttrek::web::files::create -scope drafts -storage-id test-files -bucket test -connection $::suite::db -storage ::suite::storage \
+        -private-only true -text-uploads true -allowed-types [::ttrek::web::files::text_types] -max-bytes 65536
+}
+
+test text-uploads {text uploads use extensions and preserve UTF-8 bytes including incomplete structured data} -setup ::suite::setup -body {
+    set store [::suite::text_store]
+    set mimes {}
+    foreach {name label text} [list readme.TXT {} "\ufeffHello,\t世界!\r\n" \
+            intro.md text/plain "# 🐈\n" post.Markdown application/octet-stream "**Bold**" \
+            data.json text/plain "\{\"unfinished\":" app.yaml text/x-yaml "list: \[1," flags.YML image/png "enabled: true"] {
+        set bytes [encoding convertto utf-8 $text]
+        set file [::ttrek::web::files::accept $store alice $name $label $bytes]
+        set read [::ttrek::web::files::content $store [dict get $file id]]
+        if {[dict get $read bytes] ne $bytes || [dict get $read mime] ne [::ttrek::web::files::text_mime $name $bytes]} {
+            error "Unexpected original for $name"
+        }
+        lappend mimes [dict get $file mime]
+    }
+    set mimes
+} -cleanup ::suite::cleanup -result {text/plain text/markdown text/markdown application/json application/yaml application/yaml}
+
+test wildcard-extensions {unfiltered pickers and the store use the same validated fallback for arbitrary names} -setup ::suite::setup -body {
+    set store [::ttrek::web::files::create -connection $::suite::db -storage-id test-files -bucket test -scope wildcard \
+        -storage ::suite::storage -private-only true -text-uploads true -upload-extensions {* text/plain} \
+        -allowed-types [::ttrek::web::files::text_types]]
+    set req [dict create method GET headers $::suite::headers]
+    set mount [dict replace $::suite::mount -store $store]
+    foreach picker {composer_picker_html picker_html} {
+        set open [::ttrek::web::files::$picker $mount {} $req {}]
+        set filtered [::ttrek::web::files::$picker $mount {accept text/markdown} $req {}]
+        if {[string first {data-file-upload accept=} $open] >= 0 ||
+                [string first {data-file-upload accept="text/markdown,.md,.markdown"} $filtered] < 0} {
+            error "Unexpected input filter for $picker"
+        }
+    }
+    foreach {name label} {home.html text/html theme.css text/css app.js application/javascript run.bash application/x-sh
+            .env {} Makefile {} icon.svg image/svg+xml other.unknown application/octet-stream} {
+        set row [::ttrek::web::files::accept $store alice $name $label hello]
+        if {[dict get $row mime] ne "text/plain" || [dict get $row filename] ne $name} {error "Changed type or name for $name"}
+    }
+    set markdown [::ttrek::web::files::accept $store alice README.MD {} hello]
+    catch {::ttrek::web::files::accept $store alice build {} "bad\x00data"} message options
+    list [dict get $markdown mime] [dict get $options -errorcode] [llength [::ttrek::web::files::list_owned $store alice]]
+} -cleanup ::suite::cleanup -result {text/markdown {WEB FILES 415} 9}
+
+test text-identity {distinct names for identical text share bytes and preserve independent attachments} -setup ::suite::setup -body {
+    set store [::suite::text_store]
+    set ids {}
+    foreach name {initial.md final.md initial.md} {
+        set file [::ttrek::web::files::accept $store alice $name text/plain hello]
+        if {[dict get $file filename] ne $name} {error "Changed filename for $name"}
+        set id [dict get $file id]
+        lappend ids $id
+        ::ttrek::web::files::attach $store alice $id prompt
+    }
+    lassign $ids first second retry
+    set rows [::ttrek::web::files::attachments $store prompt alice]
+    set result [list [expr {$first ne $second && $first eq $retry}] [llength $rows] $::suite::writes \
+        [llength [lsort -unique [lmap row $rows {dict get $row object_key}]]]]
+    ::ttrek::web::files::detach $store $first prompt
+    ::ttrek::web::files::remove $store alice $first
+    lappend result [dict get [::ttrek::web::files::content $store $second] bytes]
+    ::ttrek::web::files::detach $store $second prompt
+    ::ttrek::web::files::remove $store alice $second
+    lappend result [dict size [dict get $::suite::objects test]]
+} -cleanup ::suite::cleanup -result {1 2 1 1 hello 0}
+
+test text-download {small attached AWS originals download with their own encoded filenames and sandbox headers} -setup ::suite::setup -body {
+    set store [dict replace [::suite::text_store] -aws-enabled true -max-bytes 65537]
+    ::ttrek::web::files::mount $::suite::router [dict create prefix /drafts options [dict create -store $store -user $::suite::auth]]
+    set bytes [string repeat x 65536]
+    set result {}
+    foreach name [list {α +'";%.md} second.md big.md] {
+        if {$name eq "big.md"} {append bytes x}
+        set file [::ttrek::web::files::accept $store $::suite::owner $name text/markdown $bytes]
+        set id [dict get $file id]
+        ::ttrek::web::files::attach $store $::suite::owner $id prompt
+        set response [$::suite::router dispatch [dict create method GET path /drafts/read/$id headers $::suite::headers]]
+        set headers [dict get $response headers]
+        lappend result [dict get $response statusCode]
+        if {$name eq "big.md"} {
+            lappend result [string match https://storage.example/* [dict get $headers location]]
+        } else {
+            if {[dict get $headers content-security-policy] ne "sandbox" || [dict get $headers x-content-type-options] ne "nosniff" ||
+                    [dict get $headers cache-control] ne "private, no-store" || [binary decode base64 [dict get $response body]] ne $bytes} {
+                error "Incorrect document delivery"
+            }
+            lappend result [dict get $headers content-disposition]
+        }
+    }
+    set result
+} -cleanup ::suite::cleanup -result {200 {attachment; filename*=UTF-8''%CE%B1%20%2B%27%22%3B%25.md} 200 {attachment; filename*=UTF-8''second.md} 302 1}
+
+test text-default-dedup {custom MIME validators and binary types retain content-based identity} -setup ::suite::setup -body {
+    set result {}
+    foreach {options mime name bytes} {
+        {-mime-validators {text/plain ::suite::valid_text}} text/plain notes.txt hello
+        {-text-uploads true} application/pdf spec.pdf %PDF-1
+    } {
+        set store [::ttrek::web::files::create -scope mixed -storage-id test-files -bucket test -connection $::suite::db -storage ::suite::storage {*}$options]
+        set original [::ttrek::web::files::accept $store alice $name $mime $bytes]
+        set again [::ttrek::web::files::accept $store alice another-$name $mime $bytes]
+        lappend result [expr {[dict get $again id] eq [dict get $original id]}] [dict get $again filename]
+    }
+    set result
+} -cleanup ::suite::cleanup -result {1 notes.txt 1 spec.pdf}
+
+test text-invalid {text-only stores reject unsupported names, renamed binaries, controls and invalid UTF-8 without storage writes} -setup ::suite::setup -body {
+    set store [::suite::text_store]
+    foreach {name mime bytes} [list not.txt.exe text/plain hello fake.zip application/json json \
+            document.pdf application/pdf %PDF-1.6 image.png image/png [::suite::image png] \
+            report.txt application/octet-stream %PDF-1.4 data.md image/gif GIF89a \
+            image.yaml text/plain RIFFaaaaWEBP template.markdown text/plain "PK\x03\x04" \
+            old.txt text/plain [binary decode hex d0cf11e0a1b11ae1] \
+            data.yml text/plain "yaml\0more" test.json text/plain "a\x01b" \
+            bad.txt text/plain [binary decode hex 61c080] bad.md text/plain [binary decode hex eda080]] {
+        if {![catch {::ttrek::web::files::accept $store alice $name $mime $bytes} message options] ||
+                [dict get $options -errorcode] ne {WEB FILES 415}} {error "Unexpected result for $name: $message"}
+    }
+    foreach bytes [list {} [string repeat x 65537]] {
+        catch {::ttrek::web::files::accept $store alice huge.txt text/plain $bytes} message options
+        if {[dict get $options -errorcode] ne {WEB FILES 413}} {error "Incorrect size error"}
+    }
+    list $::suite::writes [::ttrek::web::files::list_owned $store alice] \
+        [catch {::ttrek::web::files::accept $::suite::store alice old.txt text/plain abc}]
+} -cleanup ::suite::cleanup -result {0 {} 1}
+
+test private-text-http {private-only stores enforce visibility at upload, selection and delivery} -setup ::suite::setup -body {
+    set store [::suite::text_store]
+    set mount [dict get [::ttrek::web::files::mount $::suite::router [dict create prefix /drafts options [dict create -store $store -user $::suite::auth \
+        -read-authorize {apply {{row request context} {return true}}}]]] service]
+    set bytes [encoding convertto utf-8 "foo: 園\r\n"]
+    set headers [dict merge $::suite::headers [dict create content-type application/octet-stream \
+        x-file-name notes.yml x-csrf-token $::suite::csrf]]
+    set req [dict create method POST path /drafts/upload headers $headers body [binary encode base64 $bytes] isBase64Encoded true]
+    set saved [$::suite::router dispatch $req]
+    if {[dict get $saved statusCode] != 201} {error $saved}
+    set item [::tjson::json_to_simple [dict get $saved body]]
+    set id [dict get $item id]
+    set result [list [dict get $item mime] [dict get $item size]]
+    foreach visibility {public group} {
+        dict set req headers x-file-visibility $visibility
+        if {$visibility eq "group"} {dict set req headers x-file-group editors}
+        lappend result [dict get [$::suite::router dispatch $req] statusCode]
+    }
+    set req [dict create method POST path /drafts/select/$id headers [dict merge $::suite::headers \
+        {content-type application/x-www-form-urlencoded}] body "csrf=$::suite::csrf&visibility=public"]
+    lappend result [dict get [$::suite::router dispatch $req] statusCode]
+    ::ttrek::web::files::attach $store $::suite::owner $id prompt
+    set req [dict create method GET path [dict get $item url] headers $::suite::headers]
+    set read [$::suite::router dispatch $req]
+    lappend result [expr {[binary decode base64 [dict get $read body]] eq $bytes}] \
+        [dict get [$::suite::router dispatch [dict replace $req headers {}]] statusCode]
+    foreach command [list [list accept $store alice x.txt text/plain abc public] \
+            [list select_owned $store $::suite::owner $id group editors]] {
+        catch [list ::ttrek::web::files::[lindex $command 0] {*}[lrange $command 1 end]] message opts
+        lappend result [dict get $opts -errorcode]
+    }
+    lappend result $::suite::writes
+} -cleanup ::suite::cleanup -result {application/yaml 10 403 403 403 1 404 {WEB FILES 403} {WEB FILES 403} 1}
+
+test composer-picker {private, signed-in, draggable multi-file picker filters extensions and loads the library on demand} -setup ::suite::setup -body {
+    package require ttrek-web-widgets
+    set elements [::ttrek::web::widgets::catalog {ttrek-web-files@drafts}]
+    set plan [::ttrek::web::widgets::collect $elements {files_drafts/composer_picker {max_total_bytes 131072 accept text/plain,text/markdown} picker}]
+    set props [lindex [dict get $plan instances picker] 1]
+    set req [dict create method GET headers $::suite::headers]
+    set store [::suite::text_store]
+    set mount [dict replace $::suite::mount -store $store]
+    ::ttrek::web::files::accept $store $::suite::owner secret.txt text/plain private
+    set html [::ttrek::web::files::composer_picker_html $mount $props $req {}]
+    foreach field {data-files-composer data-max-files="16" data-max-bytes="65536" data-max-total-bytes="131072" \
+            data-visibility="private" data-multiple data-drag-module data-drag-handle name="attachment_ids" \
+            {aria-label="Attach files"} {Upload files} {Choose from your library} .txt .markdown data-text-types data-file-action="remove"} {
+        if {[string first $field $html] < 0} {error "Missing $field"}
+    }
+    foreach field {secret.txt .json .yaml data-file-action="earlier" data-file-action="later"} {
+        if {[string first $field $html] >= 0} {error "Unexpected $field"}
+    }
+    set general [::ttrek::web::files::picker_html $mount {multiple true} $req {}]
+    foreach field {data-file-action="earlier" data-file-action="later"} {
+        if {[string first $field $general] < 0} {error "General picker lost $field"}
+    }
+    set errors {}
+    foreach {args request} [list {max_files 17} $req {max_total_bytes -1} $req $props [dict replace $req headers {}]] {
+        catch {::ttrek::web::files::composer_picker_html $mount $args $request {}} message opts
+        lappend errors [dict get $opts -errorcode]
+    }
+    set errors
+} -cleanup ::suite::cleanup -result {{WEB FILES 400} {WEB FILES 400} {WEB FILES 403}}
+
+test invalid-filenames {slashes, Windows separators and control characters never enter display metadata} -body {
+    set results {}
+    foreach name [list a/b a\\b "a\0b" "a\u007fb" "a\nb" normal.pdf] {
+        lappend results [catch {::ttrek::web::files::filename $name}]
+    }
+    set results
+} -result {1 1 1 1 1 0}
+
+test storage-choice {backend overrides, binary disk I/O, scope isolation and deletion} -setup ::suite::setup -body {
+    set directory [::tcltest::makeDirectory objects]
+    set settings [list -connection $::suite::db -storage-id media-files -bucket media -data-directory $directory]
+    set ::env(ENV) LOCAL
+    set cloud [::ttrek::web::files::create {*}$settings -scope first -aws-enabled true]
+    set default [::ttrek::web::files::create {*}$settings -scope first]
+    set ::env(ENV) PROD
+    foreach invalid {0 1 auto LOCAL yes no {}} {
+        if {![catch {::ttrek::web::files::create {*}$settings -scope first -aws-enabled $invalid}]} {error "Accepted invalid value"}
+    }
+    if {[dict get [::ttrek::web::files::create {*}$settings -scope first] -storage] ne [dict get $default -storage]} {error "Environment changed default storage"}
+    set disk [::ttrek::web::files::create {*}$settings -scope first -aws-enabled false]
+    set other [::ttrek::web::files::create {*}$settings -scope second -aws-enabled false]
+    set file [::ttrek::web::files::accept $disk editor plan.pdf application/pdf "%PDF-1.5\x00\xff"]
+    set id [dict get $file id]
+    set path [file join $directory s3_files media [dict get $file object_key]]
+    set result [list [namespace tail [lindex [dict get $cloud -storage] 0]] [expr {[dict get $default -storage] eq [dict get $disk -storage]}] \
+        [file exists $path] [catch {::ttrek::web::files::content $other $id}] \
+        [expr {[dict get [::ttrek::web::files::content $disk $id] bytes] eq "%PDF-1.5\x00\xff"}]]
+    ::ttrek::web::files::remove $disk editor $id
+    lappend result [file exists $path] [catch {::ttrek::web::files::disk $directory get media ../escape}]
+} -cleanup {
+    set ::env(ENV) LOCAL
+    ::tcltest::removeDirectory $directory
+    ::suite::cleanup
+} -result {remote 1 1 1 1 0 1}
+
+test shared-original {one object, isolated identities, visibility-specific selection and last-reference deletion} -setup ::suite::setup -body {
+    set store $::suite::store
+    set other [dict replace $store -scope second -key-prefix elsewhere]
+    set a [::ttrek::web::files::accept $store alice first.pdf application/pdf %PDF-1]
+    set retry [::ttrek::web::files::accept $store alice again.pdf application/pdf %PDF-1]
+    set b [::ttrek::web::files::accept $other bob other.pdf application/pdf %PDF-1]
+    set public [::ttrek::web::files::select_owned $store alice [dict get $a id] public]
+    set aid [dict get $a id]
+    set bid [dict get $b id]
+    set pid [dict get $public id]
+    set checks [list $::suite::writes [expr {$aid eq [dict get $retry id] && $aid ne $bid && $aid ne $pid}] \
+        [catch {::ttrek::web::files::lookup $other bob $aid}] [dict get $public visibility]]
+    ::ttrek::web::files::remove $store alice $aid
+    ::ttrek::web::files::remove $store alice $pid
+    lappend checks [dict get [::ttrek::web::files::content $other $bid] bytes]
+    ::ttrek::web::files::remove $other bob $bid
+    lappend checks [dict size [dict get $::suite::objects test]]
+} -cleanup ::suite::cleanup -result {1 1 1 public %PDF-1 0}
+
+test file-visibility {stable links authorize first and sign private attached S3 reads on demand} -setup ::suite::setup -body {
+    set store $::suite::store
+    set file [::ttrek::web::files::accept $store $::suite::owner secret.pdf application/pdf %PDF-1]
+    set id [dict get $file id]
+    set public [::ttrek::web::files::select_owned $store $::suite::owner $id public]
+    set pid [dict get $public id]
+    set guest [dict create method GET path /wiki/files/read/$pid headers {}]
+    set results [list [dict get [$::suite::router dispatch $guest] statusCode]]
+    ::ttrek::web::files::attach $store $::suite::owner $pid /published
+    lappend results [dict get [$::suite::router dispatch $guest] statusCode]
+    ::ttrek::web::files::attach $store $::suite::owner $id /private
+    lappend results [dict get [$::suite::router dispatch [dict replace $guest path /wiki/files/read/$id]] statusCode]
+    set s3 [dict replace $store -aws-enabled true -storage [list ::ttrek::web::files::remote \
+        {region us-east-1 aws_access_key_id test aws_secret_access_key test}]]
+    set signed [::ttrek::web::files::delivery_response $s3 $file]
+    lappend results [dict get $signed statusCode] [string match {*X-Amz-Expires=300*X-Amz-Signature=*} [dict get $signed headers location]]
+} -cleanup ::suite::cleanup -result {404 200 404 302 1}
+
+test storage-id {only explicit logical identifiers can select a store} -setup ::suite::setup -body {
+    set args [list -connection $::suite::db -scope site -bucket test]
+    set errors [list [catch {::ttrek::web::files::create {*}$args}]]
+    foreach id [list {} Test 1a -name a.b a_b a/b {a b} [string repeat a 64]] {
+        lappend errors [catch {::ttrek::web::files::create {*}$args -storage-id $id}]
+    }
+    foreach id [list a my-store-2 [string repeat a 63]] {
+        set store [::ttrek::web::files::create {*}$args -storage-id $id]
+        if {[dict get $store -storage-id] ne $id} {error "Changed storage ID"}
+    }
+    set errors
+} -cleanup ::suite::cleanup -result [lrepeat 10 1]
+
+test storage-move {moving a bucket and root preserves IDs, sharing and final deletion} -setup ::suite::setup -body {
+    set directory [::tcltest::makeDirectory moved]
+    set options [list -connection $::suite::db -storage-id media-files -scope docs]
+    set first [::ttrek::web::files::create {*}$options -bucket before -data-directory $directory]
+    set second [::ttrek::web::files::create {*}$options -bucket after -data-directory [file join $directory new]]
+    foreach endpoint {https://first.example https://second.example} {
+        set s3 [::ttrek::web::files::create {*}$options -bucket remote -aws-enabled true -s3-options [dict create endpoint $endpoint]]
+        if {[dict get $s3 -storage-id] ne "media-files"} {error "Endpoint changed storage ID"}
+    }
+    set original [::ttrek::web::files::accept $first a doc.pdf application/pdf %PDF-1]
+    file mkdir [file join $directory new s3_files]
+    file rename [file join $directory s3_files before] [file join $directory new s3_files after]
+    set copy [::ttrek::web::files::accept $second b other.pdf application/pdf %PDF-1]
+    set key [dict get $original object_key]
+    set result [list [expr {[dict get $copy object_key] eq $key}]]
+    ::ttrek::web::files::remove $second b [dict get $copy id]
+    lappend result [dict get [::ttrek::web::files::content $second [dict get $original id]] bytes]
+    ::ttrek::web::files::remove $second a [dict get $original id]
+    lappend result [file exists [file join $directory new s3_files after $key]]
+} -cleanup {
+    ::tcltest::removeDirectory $directory
+    ::suite::cleanup
+} -result {1 %PDF-1 0}
+
+test storage-isolation {different stores in the same bucket never share identical bytes} -setup ::suite::setup -body {
+    set first $::suite::store
+    set second [dict replace $first -storage-id private-files -scope second]
+    set a [::ttrek::web::files::accept $first a doc.pdf application/pdf %PDF-1]
+    set b [::ttrek::web::files::accept $second a doc.pdf application/pdf %PDF-1]
+    ::ttrek::web::files::remove $first a [dict get $a id]
+    list $::suite::writes [expr {[dict get $a object_key] ne [dict get $b object_key]}] \
+        [dict get [::ttrek::web::files::content $second [dict get $b id]] bytes]
+} -cleanup ::suite::cleanup -result {2 1 %PDF-1}
+
+test storage-binding {an incorrect store cannot append new bytes to an existing scope} -setup ::suite::setup -body {
+    set store $::suite::store
+    ::ttrek::web::files::accept $store a doc.pdf application/pdf %PDF-1
+    set other [dict replace $store -storage-id wrong]
+    set failed [catch {::ttrek::web::files::accept $other b other.pdf application/pdf %PDF-2} message options]
+    list $failed [dict get $options -errorcode] $::suite::writes \
+        [llength [::ttrek::web::files::rows $store [::tpersist::db_select web_files]]]
+} -cleanup ::suite::cleanup -result {1 {WEB FILES 500} 1 1}
+
+proc ::suite::failed_delete {operation bucket key args} {
+    if {$operation eq "delete"} {error "provider timeout"}
+    ::suite::storage $operation $bucket $key {*}$args
+}
+
+test storage-retry {retry a failed final delete without removing a later upload of the same bytes} -setup ::suite::setup -body {
+    set store $::suite::store
+    set a [::ttrek::web::files::accept $store a doc.pdf application/pdf %PDF-1]
+    set failed [catch {::ttrek::web::files::remove [dict replace $store -storage ::suite::failed_delete] a [dict get $a id]}]
+    set b [::ttrek::web::files::accept $store a doc.pdf application/pdf %PDF-1]
+    list $failed [dict size [dict get $::suite::objects test]] [::ttrek::web::files::recover $store] \
+        [dict size [dict get $::suite::objects test]] [dict get [::ttrek::web::files::content $store [dict get $b id]] bytes]
+} -cleanup ::suite::cleanup -result {1 2 1 1 %PDF-1}
+
+test storage-mismatch {missing or mismatched references are never adopted or deleted} -setup ::suite::setup -body {
+    set store $::suite::store
+    set a [::ttrek::web::files::accept $store a doc.pdf application/pdf %PDF-1]
+    set id [dict get $a id]
+    set checks {}
+    foreach changes [list [dict create storage_id [string repeat a 64]] \
+            {storage_id test-files object_key wrong} [dict create object_key [dict get $a object_key] refs 0]] {
+        ::tpersist::db_execute $::suite::db [::tpersist::db_values [::tpersist::db_update web_file_blobs] $changes]
+        lappend checks [catch {::ttrek::web::files::content $store $id}] \
+            [catch {::ttrek::web::files::select_owned $store a $id public}] \
+            [catch {::ttrek::web::files::remove $store a $id}]
+    }
+    ::tpersist::db_execute $::suite::db [::tpersist::db_delete web_file_blobs]
+    ::tpersist::db_execute $::suite::db [::tpersist::db_values [::tpersist::db_update web_files] \
+        [dict create sha256 [::tpersist::db_null]] -expressions]
+    ::ttrek::web::files::retry_callbacks $store
+    lappend checks [catch {::ttrek::web::files::remove $store a $id}] \
+        [catch {::ttrek::web::files::select_owned $store a $id public}] \
+        $::suite::writes [dict size [dict get $::suite::objects test]] \
+        [llength [::ttrek::web::files::rows $store [::tpersist::db_select web_file_blobs]]]
+} -cleanup ::suite::cleanup -result [concat [lrepeat 13 1] 0]
+
+test group-picker {uploads stay personal and only current group members can open shared references} -setup ::suite::setup -body {
+    set owner $::suite::owner
+    set mount $::suite::mount
+    set account [dict get $mount -user -store]
+    set reader user_[::ksuid::generate_ksuid]
+    set email reader@example.com
+    ::ttrek::web::user::insert $account web_user_users [dict create id $reader active 1 verified 1 \
+        email_key [::ttrek::web::user::email_key $account $email] email [::ttrek::web::user::seal $account $email [list email $reader]] \
+        password unused mfa_secret {} last_step -1 revision 0 created_at 1 last_seen_at [clock seconds]]
+    set token [::ttrek::web::user::new_session $account auth $reader]
+    set reply [::ttrek::web::user::set_cookie $::suite::auth [::ttrek::web::core::response 200 ok] $token]
+    set readerHeaders [dict replace $::suite::headers Cookie [lindex [split [dict get $reply headers Set-Cookie] {;}] 0]]
+    ::ttrek::web::user::sync_access $account {alpha editor@example.com,reader@example.com beta editor@example.com} {}
+    set request [dict create method GET headers $::suite::headers]
+    set props {visibility group group_name alpha}
+    foreach picker {picker_html image_picker_html} {
+        set html [::ttrek::web::files::${picker} $mount $props $request {}]
+        if {![string match {*data-group-name="alpha"*} $html]} {error "Missing picker group"}
+    }
+    set bytes [::suite::image png]
+    set headers [dict merge $::suite::headers [dict create content-type application/octet-stream \
+        x-file-name photo.png x-file-mime image/png x-csrf-token $::suite::csrf x-file-visibility group x-file-group alpha]]
+    set upload [dict create method POST path /wiki/files/upload headers $headers body $bytes]
+    set response [$::suite::router dispatch $upload]
+    if {[dict get $response statusCode] != 201} {error $response}
+    set id [dict get [::tjson::json_to_simple [dict get $response body]] id]
+    set services [dict create default [list ::ttrek::web::files::member_write $mount]]
+    set api [list ::ttrek::web::files::safe_interp_files {} $owner $services]
+    set peer [list ::ttrek::web::files::safe_interp_files {} $reader $services]
+    set personal [lindex [{*}$api list default image/*] 0]
+    set personalId [dict get $personal id]
+    if {$personalId eq $id || [llength [{*}$peer list default]] || [llength [{*}$peer list default image/* {} alpha]]} {
+        error "A shared image must stay in the uploader's library"
+    }
+    set items [$::suite::router dispatch [dict merge $request [dict create headers $readerHeaders path /wiki/files/items queryString group_name=alpha]]]
+    if {[dict get $items statusCode] != 200 || [string first photo.png [dict get $items body]] >= 0} {error "Reader picker exposed another library"}
+    foreach picker {picker_html image_picker_html} {
+        set html [::ttrek::web::files::${picker} $mount $props [dict replace $request headers $readerHeaders] {}]
+        if {[string first $personalId $html] >= 0} {error "Reader picker exposed personal file"}
+    }
+    set select [dict create method POST path /wiki/files/select/$personalId headers [dict merge $::suite::headers \
+        {content-type application/x-www-form-urlencoded}] body "csrf=$::suite::csrf&visibility=group&group_name=alpha"]
+    set selected [::tjson::json_to_simple [dict get [$::suite::router dispatch $select] body]]
+    if {[dict get $selected id] ne $id} {error "Re-selecting the same image changed its group ID"}
+    foreach invocation [list [list {*}$peer attach default $id photo/1 alpha] [list {*}$api attach default $id photo/1 beta]] {
+        if {![catch $invocation message opts] || [dict get $opts -errorcode] ne {TTREK DATA 404}} {error "Unexpected attach result: $message"}
+    }
+    {*}$api attach default $id photo/1 alpha
+    set attached [{*}$peer list-attachments default photo/1 alpha]
+    if {[dict get [lindex $attached 0] id] ne $id} {error "Missing shared attachment"}
+    set pdf [dict create filename notes.pdf mime application/pdf bytes %PDF-1 group_name alpha]
+    lassign [{*}$api put default [list $pdf [dict replace $pdf group_name missing]]] saved denied
+    if {![dict get $saved ok] || [dict get $denied status] != 403} {error "Incorrect group upload result: $saved $denied"}
+    ::ttrek::web::files::resize [::ttrek::web::files::group_store $::suite::store] $id {24}
+    set checks {}
+    foreach groups {{alpha reader@example.com} {alpha {} readers reader@example.com}} {
+        set permissions {}
+        if {[dict exists $groups readers]} {set permissions {readers files.read}}
+        ::ttrek::web::user::sync_access $account $groups $permissions
+        lappend checks [::ttrek::web::user::has_permission $account $reader files.read]
+        lappend checks [{*}$peer has_permission default read $id]
+        foreach path [list /wiki/files/read/$id /wiki/files/read/$id/24 /wiki/files/preview/$id] {
+            lappend checks [dict get [$::suite::router dispatch [dict replace $request headers $readerHeaders path $path]] statusCode]
+        }
+    }
+    lappend checks [dict get [$::suite::router dispatch [dict replace $request path /wiki/files/read/$personalId]] statusCode]
+    lappend checks [dict get [$::suite::router dispatch [dict replace $request headers {} path /wiki/files/read/$id]] statusCode]
+    lappend checks [{*}$peer has_permission default read $personalId] [{*}$api has_permission default read $personalId]
+    set checks
+} -cleanup ::suite::cleanup -result {0 1 200 200 200 1 0 403 403 403 200 403 0 1}
+
+proc ::suite::source_file {directory name bytes} {
+    set path [file join $directory $name]
+    file mkdir [file dirname $path]
+    set channel [open $path wb]
+    try {puts -nonewline $channel $bytes} finally {close $channel}
+}
+
+test files-sync {imports use private browser identities and preserve changed and removed originals} -setup {
+    ::suite::setup
+    set directory [file tempdir]
+} -body {
+    set store $::suite::store
+    set owner $::suite::owner
+    set pdf "%PDF-1.7\x00\xff"
+    set uploaded [::tjson::json_to_simple [dict get [::suite::upload browser.pdf application/pdf $pdf] body]]
+    ::suite::source_file $directory other.pdf $pdf
+    ::suite::source_file $directory nested/photo.PNG [::suite::image png]
+    set first [::ttrek::web::files::sync $store $owner $directory]
+    set second [::ttrek::web::files::sync $store $owner $directory]
+    set writes $::suite::writes
+    file delete [file join $directory nested photo.PNG]
+    ::suite::source_file $directory other.pdf %PDF-changed
+    set third [::ttrek::web::files::sync $store $owner $directory]
+    set files [::ttrek::web::files::list_owned $store $owner]
+    list $first $second $third $writes $::suite::writes \
+        [lsort [lmap row $files {dict get $row filename}]] \
+        [lsort -unique [lmap row $files {dict get $row visibility}]] \
+        [expr {[dict get [::ttrek::web::files::content $store [dict get $uploaded id]] bytes] eq $pdf}] \
+        [::ttrek::web::files::list_owned $store other]
+} -cleanup {
+    file delete -force $directory
+    ::suite::cleanup
+} -result {{created 1 reused 1} {created 0 reused 2} {created 1 reused 0} 2 3 {browser.pdf other.pdf photo.PNG} private 1 {}}
+
+test svg-uploads {browser and directory imports share a private, downloadable SVG original} -setup {
+    ::suite::setup
+    set directory [file tempdir]
+} -body {
+    set svg [encoding convertto utf-8 {<?xml version="1.0" encoding="UTF-8"?>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+          <title>Café</title><defs><path id="line" d="M0 0L1 1"/></defs>
+          <use href="#line" stroke="url(#ink)"/>
+        </svg>}]
+    set response [::suite::upload icon.svg image/svg+xml $svg]
+    set item [::tjson::json_to_simple [dict get $response body]]
+    set id [dict get $item id]
+    ::suite::source_file $directory nested/ICON.SVG $svg
+    set counts [::ttrek::web::files::sync $::suite::store $::suite::owner $directory]
+    set read [$::suite::router dispatch [dict create method GET path /wiki/files/read/$id headers $::suite::headers]]
+    list [dict get $response statusCode] [dict get $item mime] $counts [dict exists $item preview_url] \
+        [dict get $read headers content-disposition] [dict get $read headers content-security-policy] \
+        [expr {[binary decode base64 [dict get $read body]] eq $svg}] [::ttrek::web::files::resize $::suite::store $id {24}]
+} -cleanup {
+    file delete -force $directory
+    ::suite::cleanup
+} -result {201 image/svg+xml {created 0 reused 1} 0 attachment sandbox 1 {}}
+
+test svg-invalid {both upload paths reject invalid, active or externally referenced SVGs} -setup {
+    ::suite::setup
+    set directory [file tempdir]
+} -body {
+    foreach bytes [list "<svg>\xff</svg>" {<svg>} {<html/>} {<!DOCTYPE svg><svg/>} \
+            {<?xml-stylesheet href="remote.css"?><svg/>} {<svg onload="bad()"/>} \
+            {<svg><script/></svg>} {<svg><foreignObject/></svg>} \
+            {<svg><use href="remote.svg#icon"/></svg>} {<svg><path fill="url(https://example.org)"/></svg>} \
+            {<svg xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="remote.svg"/></svg>}] {
+        ::suite::source_file $directory bad.svg $bytes
+        set response [::suite::upload bad.svg image/svg+xml $bytes]
+        if {[dict get $response statusCode] != 415 ||
+            ![catch {::ttrek::web::files::sync $::suite::store $::suite::owner $directory} msg opts] ||
+            [dict get $opts -errorcode] ne {WEB FILES 415}} {error "Unexpected SVG result for $bytes"}
+    }
+    set ::suite::writes
+} -cleanup {
+    file delete -force $directory
+    ::suite::cleanup
+} -result 0
+
+test files-sync-policy {browser and disk uploads enforce identical library limits and validators} -setup {
+    ::suite::setup
+    set directory [file tempdir]
+} -body {
+    set result {}
+    foreach {name mime bytes policy} [list empty.pdf application/pdf {} {} wrong.pdf application/pdf bad {} \
+            big.pdf application/pdf %PDF-123 {-max-bytes 7} image.png image/png [::suite::image png] {-max-pixels 10} \
+            big.svg image/svg+xml {<svg width="4px" height="3"/>} {-max-pixels 10} \
+            disabled.pdf application/pdf %PDF-123 {-allowed-types image/png} invalid.txt text/plain "bad\x00" {-text-uploads true}] {
+        set store [::ttrek::web::files::create -connection $::suite::db -scope policy -storage-id test-files -bucket test -storage ::suite::storage {*}$policy]
+        ::suite::source_file $directory $name $bytes
+        catch {::ttrek::web::files::accept $store $::suite::owner $name $mime $bytes} browser browserOpts
+        catch {::ttrek::web::files::sync $store $::suite::owner $directory} disk diskOpts
+        if {[dict get $browserOpts -errorcode] ne [dict get $diskOpts -errorcode] || $disk ne "$name: $browser"} {
+            error "Different results for $name: $browser, $disk"
+        }
+        lappend result [lindex [dict get $diskOpts -errorcode] 2]
+        file delete [file join $directory $name]
+    }
+    ::suite::source_file $directory note.md "valid text"
+    lappend result [::ttrek::web::files::sync $store $::suite::owner $directory] \
+        [dict get [lindex [::ttrek::web::files::list_owned $store $::suite::owner] 0] mime]
+} -cleanup {
+    file delete -force $directory
+    ::suite::cleanup
+} -result {413 415 413 413 413 415 415 {created 1 reused 0} text/markdown}
+
+test files-sync-batch {deliver each new upload once after the outer transaction commits} -setup {
+    package require ttrek-web-adapters
+    ::suite::setup
+    set directory [file tempdir]
+    set ::suite::batches {}
+} -body {
+    set store [dict replace $::suite::store -on-upload {} -on-upload-batch [list apply {{store rows} {
+        lappend ::suite::batches [llength $rows]
+    }}]]
+    for {set i 0} {$i < 17} {incr i} {
+        ::suite::source_file $directory $i.pdf %PDF-$i
+    }
+    ::suite::source_file $directory duplicate.pdf %PDF-0
+    ::ttrek::web::adapters::with_request {
+        ::tpersist::db_transaction $::suite::db {
+            set first [::ttrek::web::files::sync $store $::suite::owner $directory]
+            set before $::suite::batches
+        }
+    }
+    set second [::ttrek::web::files::sync $store $::suite::owner $directory]
+    list $first $before $second $::suite::batches
+} -cleanup {
+    unset ::suite::batches
+    file delete -force $directory
+    ::suite::cleanup
+} -result {{created 17 reused 1} {} {created 0 reused 18} {16 1}}
+
+test files-sync-rollback {a later failure leaves no unreferenced objects or notifications} -setup {
+    ::suite::setup
+    set directory [file tempdir]
+} -body {
+    ::suite::source_file $directory a.pdf %PDF-first
+    ::suite::source_file $directory z/bad.pdf invalid
+    set error [catch {::ttrek::web::files::sync $::suite::store $::suite::owner $directory} reason]
+    list $error $reason $::suite::notifications [dict getdef $::suite::objects test {}] \
+        [::ttrek::web::files::list_owned $::suite::store $::suite::owner]
+} -cleanup {
+    file delete -force $directory
+    ::suite::cleanup
+} -result {1 {z/bad.pdf: Invalid PDF.} 0 {} {}}
+
+test files-sync-links {configured and nested symbolic links cannot supply uploads} -constraints unix -setup {
+    ::suite::setup
+    set directory [file tempdir]
+} -body {
+    ::suite::source_file $directory outside/a.pdf %PDF-first
+    file mkdir [file join $directory content]
+    file link -symbolic [file join $directory content files] [file join $directory outside]
+    list [catch {::ttrek::web::files::source_directory $directory content/files}] \
+        [catch {::ttrek::web::files::sync $::suite::store $::suite::owner [file join $directory content]}] $::suite::writes
+} -cleanup {
+    file delete -force $directory
+    ::suite::cleanup
+} -result {1 1 0}
+
+# Exercise paired mounts with a real session, including private AWS redirects.
+proc ::suite::content_router {public aws {parent ttrek-web-wiki@guide}} {
+    set router [::tpathexp::router]
+    set provider ttrek-web-files@media
+    set manifest [dict create fileParents [dict create $provider $parent] \
+        mountSettings [dict create $parent [dict create content_dir content/pages public $public]]]
+    set options [dict create -store [dict replace $::suite::store -aws-enabled $aws] \
+        -user $::suite::auth -config {content_dir content/pages/images}]
+    ::ttrek::web::files::mount $router [dict create prefix /guide/files provider $provider \
+        options $options app [dict create manifest $manifest]]
+    return $router
+}
+
+test source-access {anonymous paths use only current imports, private paths check the reader before signing} -setup {
+    ::suite::setup
+    set dir [file tempdir]
+    set public [::suite::content_router true true]
+    set private [::suite::content_router false true ttrek-web-blog@news]
+    set local [::suite::content_router false false]
+} -body {
+    set store $::suite::store
+    set png [::suite::image png]
+    set owner $::suite::owner
+    ::suite::source_file $dir a/map.png $png
+    ::suite::source_file $dir b/map.png [::suite::image jpeg]
+    set invalid [catch {::ttrek::web::files::sync $store $owner $dir}]
+    ::suite::source_file $dir b/map.png $png
+    ::suite::source_file $dir icon.svg {<svg xmlns="http://www.w3.org/2000/svg"/>}
+    ::ttrek::web::files::sync $store $owner $dir
+    set upload [::ttrek::web::files::accept $store $owner personal.png image/png $png]
+    set request {method GET path /guide/files/images/a/map.png headers {}}
+    set signed [dict replace $request headers $::suite::headers]
+    set asset [$public dispatch $request]
+    set redirect [$private dispatch $signed]
+    set checks [list $invalid [dict get $asset statusCode] [expr {[binary decode base64 [dict get $asset body]] eq $png}] \
+        [dict get $asset headers cache-control] [dict get [$private dispatch $request] statusCode] \
+        [dict get $redirect statusCode] [string match https://storage.example/* [dict get $redirect headers location]] \
+        [dict get $redirect headers cache-control] [dict get [$local dispatch $signed] statusCode]]
+    foreach path [list images/b/map.png images/personal.png images/../a/map.png images/%2e%2e/a/map.png \
+            images//a/map.png read/[dict get $upload id] items] {
+        lappend checks [dict get [$public dispatch [dict replace $request path /guide/files/$path]] statusCode]
+    }
+    set svg [$public dispatch [dict replace $request path /guide/files/images/icon.svg]]
+    lappend checks [dict get $svg headers content-disposition] [dict get $svg headers content-security-policy]
+    file delete [file join $dir a map.png]
+    ::ttrek::web::files::sync $store $owner $dir
+    lappend checks [dict get [$public dispatch $request] statusCode] \
+        [dict get [$public dispatch [dict replace $request path /guide/files/images/b/map.png]] statusCode]
+} -cleanup {
+    foreach router [list $public $private $local] {$router destroy}
+    file delete -force $dir
+    ::suite::cleanup
+} -result {1 200 1 {public, no-cache} 404 302 1 {private, no-store} 200 200 404 404 404 404 404 401 attachment sandbox 404 200}
+
+set failed $::tcltest::numTests(Failed)
+::tcltest::cleanupTests
+exit [expr {$failed != 0}]

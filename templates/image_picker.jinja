@@ -1,0 +1,83 @@
+{% include "widgets.jinja" %}
+{% include "icons.jinja" %}<link rel="stylesheet" href="{{ ttrek_cdn['ttrek-web-files/assets/picker.css'] or prefix ~ '/_assets/picker.css' }}">
+<div class="files-image-picker" data-files-image-picker data-check-icon="{{ icon_url('lucide/check') }}"{% if editor %} data-editor-image-picker{% endif %} data-prefix="{{ prefix }}" data-csrf="{{ csrf }}" data-accept="{{ accept }}" data-visibility="{{ visibility }}"{% if group_name %} data-group-name="{{ group_name }}"{% endif %}>
+  {% if group_name %}<small class="files-visibility">{{ widget("files_ui:group_files_access") }}</small>{% endif %}
+  <span hidden data-picker-copy
+    data-attached_to_this_item="{{ widget('files_ui:attached_to_this_item') }}"
+    data-change_image="{{ widget('files_ui:change_image') }}"
+    data-choose_an_image="{{ widget('files_ui:choose_an_image') }}"
+    data-choose_image="{{ widget('files_ui:choose_image') }}"
+    data-choose_one_file_at_a_time="{{ widget('files_ui:choose_one_file_at_a_time') }}"
+    data-choose_one_image_at_a_time="{{ widget('files_ui:choose_one_image_at_a_time') }}"
+    data-clear_selection="{{ widget('files_ui:clear_selection') }}"
+    data-could_not_access_your_files="{{ widget('files_ui:could_not_access_your_files') }}"
+    data-count_selected="{{ widget('files_ui:count_selected') }}"
+    data-edit_image="{{ widget('files_ui:edit_image') }}"
+    data-insert_image="{{ widget('files_ui:insert_image') }}"
+    data-load_more_images="{{ widget('files_ui:load_more_images') }}"
+    data-loading_images="{{ widget('files_ui:loading_images') }}"
+    data-no_additional_images_in_your_library="{{ widget('files_ui:no_additional_images_in_your_library') }}"
+    data-no_images_in_your_library_yet="{{ widget('files_ui:no_images_in_your_library_yet') }}"
+    data-remove="{{ widget('files_ui:remove') }}"
+    data-remove_from_text="{{ widget('files_ui:remove_from_text') }}"
+    data-remove_name="{{ widget('files_ui:remove_name') }}"
+    data-select_up_to_16_files="{{ widget('files_ui:select_up_to_16_files') }}"
+    data-selected_image="{{ widget('files_ui:selected_image') }}"
+    data-selecting_image="{{ widget('files_ui:selecting_image') }}"
+    data-this_image_is_marked_for_removal_from_the_item="{{ widget('files_ui:this_image_is_marked_for_removal_from_the_item') }}"
+    data-try_again="{{ widget('files_ui:try_again') }}"
+    data-unsupported_file_type="{{ widget('files_ui:unsupported_file_type') }}"
+    data-update_image="{{ widget('files_ui:update_image') }}"
+    data-uploading_name="{{ widget('files_ui:uploading_name') }}"
+    data-wait_for_the_other_file_selection_to_finish="{{ widget('files_ui:wait_for_the_other_file_selection_to_finish') }}"
+    data-wait_for_your_files_before_saving="{{ widget('files_ui:wait_for_your_files_before_saving') }}"></span>
+  {% if not editor %}
+  <button type="button" class="files-image-trigger" data-image-open>{{ widget("files_ui:choose_image") }}</button>
+  <input type="hidden" name="{{ name }}" data-image-value disabled>
+  <span data-image-value-label aria-live="polite"></span>
+  {% endif %}
+  <dialog class="files-image-dialog" aria-label="{{ widget("files_ui:choose_an_image") }}">
+    <header class="files-image-header">
+      <h2 data-image-heading>{{ widget("files_ui:choose_an_image") }}</h2>
+      <button type="button" class="files-image-close" data-image-close aria-label="{{ widget("files_ui:close_image_picker") }}"><img src="{{ icon_url('lucide/x') }}" width="16" height="16" alt=""></button>
+    </header>
+    <div class="files-image-body">
+      {% if accept %}
+      <label class="files-image-upload" data-image-drop>
+        <img src="{{ icon_url('lucide/upload') }}" width="24" height="24" alt="">
+        <span><strong>{{ widget("files_ui:upload_an_image") }}</strong> {{ widget("files_ui:or_drop_it_here") }}</span>
+        <input type="file" accept="{{ accept }}" data-image-upload aria-label="{{ widget("files_ui:upload_an_image") }}">
+      </label>
+      {% endif %}
+      <section data-image-attached hidden>
+        <h3>{{ widget("files_ui:attached_to_this_item") }}</h3>
+        <ul class="files-image-grid" data-image-attachments></ul>
+      </section>
+      <section>
+        <h3>{{ widget("files_ui:your_library") }}</h3>
+        <ul class="files-image-grid" data-image-library></ul>
+        <p data-image-empty hidden>{{ widget("files_ui:no_images_in_your_library_yet") }}</p>
+        <p data-image-library-status role="status"></p>
+        <button type="button" data-image-more hidden>{{ widget("files_ui:load_more_images") }}</button>
+      </section>
+    </div>
+    <footer class="files-image-footer">
+      <div class="files-image-details" data-image-details hidden>
+        <img data-image-preview alt="">
+        <div>
+          <strong data-image-filename></strong>
+          {% if editor %}
+          <label class="files-image-alt">{{ widget("files_ui:alt_text") }}<input type="text" data-image-alt placeholder="{{ widget("files_ui:describe_the_image") }}" autocomplete="off"></label>
+          {% endif %}
+        </div>
+      </div>
+      <p data-image-status role="status"></p>
+      <div class="files-image-actions">
+        <button type="button" data-image-remove hidden>{{ widget("files_ui:remove_from_text") }}</button>
+        <button type="button" data-image-cancel>{{ widget("files_ui:cancel") }}</button>
+        <button type="button" class="files-image-primary" data-image-apply disabled>{{ widget("files_ui:choose_image") }}</button>
+      </div>
+    </footer>
+  </dialog>
+  <script type="module" src="{{ ttrek_cdn['ttrek-web-files/assets/image-picker.js'] or prefix ~ '/_assets/image-picker.js' }}"></script>
+</div>

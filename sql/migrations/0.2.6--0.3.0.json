@@ -1,0 +1,10 @@
+{
+  "format": "ttrek-package-migration/1",
+  "package": "ttrek-web-files",
+  "from": "0.2.6",
+  "to": "0.3.0",
+  "summary": "File libraries now keep their identity when storage moves. Before updating, an administrator must migrate existing file records and verify that the files are available.",
+  "access": "",
+  "reviewRequired": true,
+  "operations": []
+}

@@ -1,0 +1,81 @@
+{% include "widgets.jinja" %}
+{% include "icons.jinja" %}<link rel="stylesheet" href="{{ ttrek_cdn['ttrek-web-files/assets/picker.css'] or prefix ~ '/_assets/picker.css' }}">
+{% if composer %}<div class="files-picker files-composer" data-files-composer data-max-files="{{ max_files }}" data-max-bytes="{{ max_bytes }}" data-max-total-bytes="{{ max_total_bytes }}"
+{% else %}<fieldset class="files-picker"{% endif %}
+  data-files-picker data-file-icon="{{ icon_url('lucide/file') }}" data-check-icon="{{ icon_url('lucide/check') }}" data-prefix="{{ prefix }}" data-csrf="{{ csrf }}" data-filter="{{ filter }}" data-accept="{{ accept }}" data-visibility="{{ visibility }}"{% if group_name %} data-group-name="{{ group_name }}"{% endif %}{% if multiple %} data-multiple{% endif %}{% if drag_module is defined %} data-drag-module="{{ drag_module }}"{% endif %}{% if text_types is defined %} data-text-types="{{ text_types }}"{% endif %}>
+  <span hidden data-picker-copy
+    {% if composer %}data-attachment_limit="{{ widget('files_ui:attachment_limit') }}"
+    data-attachment_size="{{ widget('files_ui:attachment_size') }}"
+    data-attachment_total="{{ widget('files_ui:attachment_total') }}"{% endif %}
+    data-choose_one_file_at_a_time="{{ widget('files_ui:choose_one_file_at_a_time') }}"
+    data-could_not_access_your_files="{{ widget('files_ui:could_not_access_your_files') }}"
+    data-count_selected="{{ widget('files_ui:count_selected') }}"
+    data-remove="{{ widget('files_ui:remove') }}"
+    {% if not composer %}data-move_earlier="{{ widget('files_ui:move_earlier') }}"
+    data-move_later="{{ widget('files_ui:move_later') }}"{% endif %}
+    data-moved_to_position="{{ widget('files_ui:moved_to_position') }}"
+    data-remove_name="{{ widget('files_ui:remove_name') }}"
+    data-select_up_to_16_files="{{ widget('files_ui:select_up_to_16_files') }}"
+    data-unsupported_file_type="{{ widget('files_ui:unsupported_file_type') }}"
+    data-uploading_name="{{ widget('files_ui:uploading_name') }}"
+    data-wait_for_the_other_file_selection_to_finish="{{ widget('files_ui:wait_for_the_other_file_selection_to_finish') }}"
+    data-wait_for_your_files_before_saving="{{ widget('files_ui:wait_for_your_files_before_saving') }}"></span>
+  <input type="hidden" name="{{ name }}" data-file-selection disabled>
+  {% if composer %}
+  <button type="button" class="files-attach" aria-label="{{ widget('files_ui:attach_files') }}" title="{{ widget('files_ui:attach_files') }}" aria-expanded="false">
+    <img src="{{ icon_url('lucide/plus') }}" width="20" height="20" alt="">
+  </button>
+  <div class="files-attach-menu" popover role="group" aria-label="{{ widget('files_ui:attach_files') }}">
+    <button type="button" data-file-choose><img src="{{ icon_url('lucide/upload') }}" width="16" height="16" alt="">{{ widget("files_ui:upload_files") }}</button>
+    <button type="button" data-file-open><img src="{{ icon_url('lucide/folder') }}" width="16" height="16" alt="">{{ widget("files_ui:choose_from_your_library") }}</button>
+  </div>
+  <input type="file" data-file-upload{% if input_accept %} accept="{{ input_accept }}"{% endif %} multiple hidden>
+  {% else %}
+  <legend>{% if multiple %}{{ widget("files_ui:add_files") }}{% else %}{{ widget("files_ui:add_a_file") }}{% endif %}</legend>
+  <small class="files-visibility">{% if group_name %}{{ widget("files_ui:group_files_access") }}{% else %}{{ widget("files_ui:visibility_when_attached") | replace("%visibility%", widget("files_ui:" ~ visibility)) }}{% endif %}</small>
+  {% if upload %}
+  <label class="files-drop" data-file-drop>
+    <img src="{{ icon_url('lucide/upload') }}" width="26" height="26" alt="">
+    <span><strong>{% if multiple %}{{ widget("files_ui:choose_files") }}{% else %}{{ widget("files_ui:choose_a_file") }}{% endif %}</strong> {% if multiple %}{{ widget("files_ui:or_drop_them_here") }}{% else %}{{ widget("files_ui:or_drop_it_here") }}{% endif %}</span>
+    <input type="file" data-file-upload{% if input_accept %} accept="{{ input_accept }}"{% endif %}{% if multiple %} multiple{% endif %}>
+  </label>
+  {% endif %}
+  {% if existing %}
+  <button class="files-link" type="button" data-file-open>{{ widget("files_ui:choose_from_your_library") }}</button>
+  {% endif %}
+  {% endif %}
+  {% if existing %}
+  <dialog class="files-library-dialog" aria-label="{{ widget("files_ui:choose_from_your_library") }}">
+    <header><h2>{{ widget("files_ui:your_files") }}</h2><button type="button" data-file-close aria-label="{{ widget("files_ui:close_library") }}"><img src="{{ icon_url('lucide/x') }}" width="16" height="16" alt=""></button></header>
+    <ul data-file-choices>
+    {% for item in items %}
+      <li><button type="button" data-id="{{ item.id }}" data-url="{{ item.url }}" data-mime="{{ item.mime }}" data-filename="{{ item.filename }}"{% if item.preview_url %} data-preview="{{ item.preview_url }}"{% endif %} aria-pressed="false"><img class="files-check" src="{{ icon_url('lucide/check') }}" width="16" height="16" alt=""><span>{{ item.filename }}</span></button></li>
+    {% endfor %}
+    </ul>
+    <p data-file-empty{% if items or composer %} hidden{% endif %}>{{ widget("files_ui:no_matching_files_in_your_library") }}</p>
+    <footer>{% if before or composer %}<button type="button" data-file-more="{{ before }}">{{ widget("files_ui:load_more") }}</button>{% endif %}
+    {% if multiple %}<button type="button" data-file-close>{{ widget("files_ui:done") }}</button>{% endif %}</footer>
+    <output data-library-status aria-live="polite"></output>
+  </dialog>
+  {% endif %}
+  {% if show_selected %}
+  <div class="files-selection" data-file-summary hidden>
+    {% if multiple and not composer %}<div class="files-selection-heading"><strong>{{ widget("files_ui:selected_files") }}</strong><span data-file-count aria-live="polite"></span></div>
+    <p class="files-selection-hint" data-file-reorder-hint hidden>{{ widget("files_ui:reorder_files") }}</p>{% endif %}
+    <ol data-file-selected aria-label="{{ widget("files_ui:selected_files") }}"></ol>
+  </div>
+  <template data-file-row>
+    <li class="files-row">
+      {% if multiple %}<span class="files-grip" data-drag-handle hidden aria-hidden="true"><img src="{{ icon_url('lucide/grip-vertical') }}" alt="" draggable="false"></span>{% endif %}
+      <a class="files-row-link"><span class="files-thumb"></span><span class="files-row-name"></span></a>
+      <div class="files-row-actions">
+        {% if multiple and not composer %}<button type="button" data-file-action="earlier"><img src="{{ icon_url('lucide/arrow-up') }}" alt=""></button>
+        <button type="button" data-file-action="later"><img src="{{ icon_url('lucide/arrow-down') }}" alt=""></button>{% endif %}
+        <button type="button" data-file-action="remove"><img src="{{ icon_url('lucide/x') }}" alt=""></button>
+      </div>
+    </li>
+  </template>
+  {% endif %}
+  <output class="files-status" aria-live="polite" data-file-status></output>
+  <script type="module" src="{{ ttrek_cdn['ttrek-web-files/assets/picker.js'] or prefix ~ '/_assets/picker.js' }}"></script>
+{% if composer %}</div>{% else %}</fieldset>{% endif %}

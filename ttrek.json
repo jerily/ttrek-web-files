@@ -1,0 +1,42 @@
+{
+  "name": "ttrek-web-files",
+  "version": "0.3.0",
+  "url": "https://github.com/jerily/ttrek-web-files",
+  "license": "BSD-3-Clause",
+  "description": "Private, owner-scoped S3 file libraries and attachment pickers with queued image processing.",
+  "dependencies": {
+    "ttrek-web-adapters": "^0.3.1",
+    "ttrek-web-i18n": "^0.2.1",
+    "tcl": "^9.1.0",
+    "tdom": "^0.9.6",
+    "ttrek-web-components": "^0.1.18",
+    "ttrek-web-core": "^0.3.3",
+    "ttrek-web-user": "^3.0.5",
+    "thashlib": "^0.1.1",
+    "tpersist": "^0.1.14",
+    "tpathexp": "^1.2.0",
+    "tjson": "^1.0.30",
+    "jinja2-tcl": "^0.2.0",
+    "ksuid-tcl": "^1.0.5",
+    "pure-tcl-aws-s3": "^1.0.0",
+    "tclgd": "=1.4.1-ttrek.1",
+    "topenapi": "^0.2.0"
+  },
+  "build": {
+    "default": [
+      {
+        "cmd": "cd",
+        "dirname": "$SOURCE_DIR"
+      },
+      {
+        "cmd": "make_install",
+        "options": [
+          {
+            "name": "PREFIX",
+            "value": "$INSTALL_DIR"
+          }
+        ]
+      }
+    ]
+  }
+}
